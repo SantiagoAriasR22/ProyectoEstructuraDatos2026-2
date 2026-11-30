@@ -1,0 +1,9 @@
+# Lectura de archivos Excel (.xlsx)
+openpyxl>=3.1.0
+
+# Visualización complementaria (opcional)
+matplotlib>=3.9.0
+
+# Descomentar si se decide usar PySide6 en lugar de Tkinter (incluido en Python)
+# PySide6>=6.7.0
+
