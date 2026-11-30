@@ -26,8 +26,3 @@ python main.py
 python -m unittest discover -s tests -v
 ```
 
-## Supuestos del modelo (por documentar)
-- **Velocidad de referencia ($V_i$):** Por definir según los parámetros del dataset.
-- **Regla de distribución en bifurcaciones:** Por definir.
-- **Gestión de excesos ($O_i(t) > 100\%$):** Almacenamiento/acumulación sin pérdida de masa.
-
