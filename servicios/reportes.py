@@ -55,6 +55,14 @@ class ResumenEscenario:
     volumen_descargado_ptar_m3: float
     volumen_almacenado_max_m3: float
     volumen_rebosado_m3: float
+    # Series temporales para las gráficas interactivas (RF11/RF12).
+    tiempos_min: list[int] = field(default_factory=list)
+    duracion_simulada_min: int = 0
+    duracion_lluvia_min: int | None = None
+    serie_q_ptar: list[float] = field(default_factory=list)
+    serie_rebose_acum: list[float] = field(default_factory=list)
+    serie_sobrecargadas: list[int] = field(default_factory=list)
+    series_tuberias: dict[str, dict[str, object]] = field(default_factory=dict)
     tuberias_criticas: list[ResumenTuberiaCritica] = field(default_factory=list)
 
 
@@ -119,6 +127,7 @@ def identificar_tuberias_criticas(
 def analizar_escenario(
     escenario: EscenarioLluvia,
     historial: ListaEnlazada[EstadoInstante],
+    duracion_lluvia_min: int | None = None,
 ) -> ResumenEscenario:
     """Consolida métricas globales, tuberías críticas y descarga a PTAR para un escenario."""
     if historial.esta_vacia():
@@ -130,8 +139,26 @@ def analizar_escenario(
     vol_almacenado_max = 0.0
     ultimo_estado: EstadoInstante | None = None
 
+    tiempos_min: list[int] = []
+    serie_q_ptar: list[float] = []
+    serie_rebose_acum: list[float] = []
+    serie_sobrecargadas: list[int] = []
+    series_tuberias: dict[str, dict[str, object]] = {}
+    duracion_total_min = 0.0
+
     for estado in historial:
         ultimo_estado = estado
+
+        # Series temporales globales del escenario.
+        dt_min = float(getattr(estado, "dt_min", 0.0))
+        if dt_min <= 0.0:
+            dt_min = float(escenario.intervalo_min)
+        duracion_total_min += dt_min
+        tiempos_min.append(estado.tiempo_min)
+        serie_q_ptar.append(estado.caudal_descarga_ptar_m3s)
+        serie_rebose_acum.append(estado.volumen_rebosado_m3)
+        sobrecarga_instante = 0
+
         if estado.caudal_descarga_ptar_m3s > caudal_pico_ptar:
             caudal_pico_ptar = estado.caudal_descarga_ptar_m3s
             minuto_pico_ptar = estado.tiempo_min
@@ -139,6 +166,41 @@ def analizar_escenario(
             vol_almacenado_max = estado.volumen_almacenado_total_m3
 
         for tid, est_t in estado.estados_tuberias.items():
+            if est_t.en_sobrecarga:
+                sobrecarga_instante += 1
+
+            # Series temporales por tubería (para la pestaña "Evolución por Tubería").
+            serie = series_tuberias.get(tid)
+            if serie is None:
+                serie = {
+                    "q_trans": [],
+                    "q_dem": [],
+                    "utilizacion": [],
+                    "sobrecarga": [],
+                    "vol_acum": [],
+                    "qmax": est_t.capacidad_max_m3s,
+                    "minuto_primera_llegada": None,
+                }
+                series_tuberias[tid] = serie
+
+            q_trans = serie["q_trans"]
+            q_dem = serie["q_dem"]
+            utilizacion = serie["utilizacion"]
+            sobrecarga = serie["sobrecarga"]
+            vol_acum = serie["vol_acum"]
+            assert isinstance(q_trans, list) and isinstance(q_dem, list)
+            assert isinstance(utilizacion, list) and isinstance(sobrecarga, list)
+            assert isinstance(vol_acum, list)
+
+            q_trans.append(est_t.caudal_m3s)
+            q_dem.append(est_t.caudal_demanda_m3s)
+            utilizacion.append(est_t.utilizacion_pct)
+            sobrecarga.append(est_t.en_sobrecarga)
+            volumen_previo = vol_acum[-1] if vol_acum else 0.0
+            vol_acum.append(volumen_previo + est_t.caudal_m3s * dt_min * 60.0)
+            if serie["minuto_primera_llegada"] is None and est_t.caudal_m3s > 0.0:
+                serie["minuto_primera_llegada"] = estado.tiempo_min
+
             prev = acumulado.obtener(tid)
             _, nombre_estado = obtener_color_y_estado(est_t.utilizacion_pct, est_t.en_sobrecarga)
             if prev is None:
@@ -169,6 +231,8 @@ def analizar_escenario(
                     prev.minuto_pico = estado.tiempo_min
                     prev.estado_maximo = nombre_estado
 
+        serie_sobrecargadas.append(sobrecarga_instante)
+
     assert ultimo_estado is not None
     criticas_ordenadas = _mergesort_desc(
         acumulado.valores(),
@@ -191,6 +255,13 @@ def analizar_escenario(
         volumen_descargado_ptar_m3=ultimo_estado.volumen_descargado_acumulado_m3,
         volumen_almacenado_max_m3=vol_almacenado_max,
         volumen_rebosado_m3=ultimo_estado.volumen_rebosado_m3,
+        tiempos_min=tiempos_min,
+        duracion_simulada_min=int(round(duracion_total_min)),
+        duracion_lluvia_min=duracion_lluvia_min,
+        serie_q_ptar=serie_q_ptar,
+        serie_rebose_acum=serie_rebose_acum,
+        serie_sobrecargadas=serie_sobrecargadas,
+        series_tuberias=series_tuberias,
         tuberias_criticas=criticas_ordenadas,
     )
 
@@ -209,9 +280,10 @@ def comparar_escenarios(resumenes: list[ResumenEscenario]) -> list[ResumenEscena
 
 def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str:
     """Genera un reporte textual detallado de un escenario (RF12)."""
+    duracion_reportada = resumen.duracion_simulada_min or resumen.duracion_min
     lineas = [
         f"=== REPORTE DE SIMULACIÓN: {resumen.nombre_escenario} ({resumen.escenario_id}) ===",
-        f"Duración analizada: {resumen.duracion_min} min",
+        f"Duración analizada: {duracion_reportada} min",
         f"Tubería más crítica: {resumen.tuberia_mas_critica} ({resumen.utilizacion_max_global_pct:.2f}%)",
         f"Tuberías con sobrecarga (demanda > Qmax): {resumen.cantidad_tuberias_sobrecargadas}",
         f"Caudal pico en descarga (PTAR Punta Canoa): {resumen.caudal_pico_ptar_m3s:.4f} m³/s (min {resumen.minuto_pico_ptar})",
@@ -224,6 +296,15 @@ def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str
         f"{'Tubería':<10} {'Uso Máx (%)':>12} {'Q Trans':>10} {'Q Dem':>10} {'Exceso':>10} {'Qmax':>10} {'Min':>6} {'Pasos sob.':>11}  Estado",
         "-" * 108,
     ]
+    if (
+        resumen.duracion_lluvia_min is not None
+        and resumen.duracion_lluvia_min < duracion_reportada
+    ):
+        lineas.insert(
+            2,
+            f"Duración de la lluvia: {resumen.duracion_lluvia_min} min "
+            f"(el resto de la simulación es drenaje de la red)",
+        )
     for item in resumen.tuberias_criticas[:top_n]:
         lineas.append(
             f"{item.tuberia_id:<10} {item.utilizacion_max_pct:>11.2f}% {item.caudal_pico_m3s:>10.4f} "

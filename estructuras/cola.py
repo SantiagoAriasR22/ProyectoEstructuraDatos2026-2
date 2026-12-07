@@ -1,6 +1,6 @@
 """Implementación propia de Cola (FIFO) para BFS y procesamiento de eventos."""
 
-from typing import Generic, TypeVar
+from typing import Generic, Iterator, TypeVar
 
 T = TypeVar("T")
 
@@ -54,3 +54,14 @@ class Cola(Generic[T]):
         if self._frente is None:
             raise IndexError("La cola está vacía.")
         return self._frente.dato
+
+    def __iter__(self) -> Iterator[T]:
+        """Recorre la cola del frente al final SIN modificarla ni vaciarla."""
+        actual = self._frente
+        while actual is not None:
+            yield actual.dato
+            actual = actual.siguiente
+
+    def como_lista(self) -> list[T]:
+        """Vista de solo lectura de los elementos, del frente al final."""
+        return [dato for dato in self]

@@ -15,6 +15,8 @@ class EstadoTuberia:
       volumen embalsado en pasos anteriores.
     - ``exceso_m3s`` / ``deficit_m3s``: diferencia positiva entre la demanda
       instantánea y la capacidad máxima.
+    - ``progreso_frente``: fracción [0.0, 1.0] del recorrido que ha avanzado el
+      frente de agua (0.0 = tubería vacía; 1.0 = el agua llegó al destino).
     """
 
     tuberia_id: str
@@ -23,6 +25,7 @@ class EstadoTuberia:
     utilizacion_pct: float
     caudal_demanda_m3s: float = 0.0
     exceso_m3s: float = 0.0
+    progreso_frente: float = 0.0
 
     @property
     def deficit_m3s(self) -> float:
@@ -50,3 +53,13 @@ class EstadoInstante:
     volumen_almacenado_total_m3: float = 0.0
     volumen_rebosado_m3: float = 0.0
     volumen_descargado_acumulado_m3: float = 0.0
+    # Duración efectiva de este paso (min); permite reconstruir la duración
+    # simulada aunque el último paso sea parcial. No interviene en la física.
+    dt_min: float = 0.0
+
+    @property
+    def tiempo_fin_min(self) -> int:
+        """Minuto acumulado al completar este intervalo (ej. 55 + 5 -> 60)."""
+        if self.dt_min > 0:
+            return int(round(self.tiempo_min + self.dt_min))
+        return self.tiempo_min

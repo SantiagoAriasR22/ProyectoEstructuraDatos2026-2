@@ -1,10 +1,8 @@
-"""Punto de entrada de la aplicación de simulación de alcantarillado."""
-
 from gui.ventana_principal import iniciar_aplicacion
 
 
 def main() -> None:
-    """Inicia la interfaz gráfica de la aplicación."""
+    #Inicia la interfaz grafica de la aplicacion
     iniciar_aplicacion()
 
 

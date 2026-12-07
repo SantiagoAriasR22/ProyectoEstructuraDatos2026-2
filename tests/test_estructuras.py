@@ -169,6 +169,15 @@ class TestPilaYCola(unittest.TestCase):
         self.assertEqual(cola.desencolar(), "R")
         self.assertTrue(cola.esta_vacia())
 
+    def test_cola_como_lista_no_modifica_la_cola(self) -> None:
+        cola: Cola[int] = Cola()
+        cola.encolar(10)
+        cola.encolar(20)
+        self.assertEqual(cola.como_lista(), [10, 20])
+        self.assertEqual(list(cola), [10, 20])
+        self.assertEqual(len(cola), 2)
+        self.assertEqual(cola.desencolar(), 10)
+
 
 class TestRecorridos(unittest.TestCase):
     """Pruebas de BFS, DFS y reconstrucción de caminos sobre una subred dirigida."""

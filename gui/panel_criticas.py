@@ -82,10 +82,15 @@ class PanelCriticas(ttk.Frame):
     ) -> None:
         sobrecargadas = sum(1 for e in estado.estados_tuberias.values() if e.en_sobrecarga)
         texto_masa = "OK (exacta)" if masa_ok else ("Revisar" if masa_ok is False else "N/A")
+        texto_tiempo = (
+            f"{estado.tiempo_min}–{estado.tiempo_fin_min} min"
+            if estado.dt_min > 1
+            else f"{estado.tiempo_fin_min} min"
+        )
         self._lbl_resumen.configure(
             text=(
                 f"Escenario: {nombre_escenario}\n"
-                f"Tiempo: {estado.tiempo_min} min  |  Lluvia: {estado.intensidad_mm_h:.1f} mm/h\n"
+                f"Tiempo: {texto_tiempo}  |  Lluvia: {estado.intensidad_mm_h:.1f} mm/h\n"
                 f"Descarga PTAR Punta Canoa: {estado.caudal_descarga_ptar_m3s:.4f} m³/s\n"
                 f"Vol. Ingresado: {estado.volumen_ingresado_acumulado_m3:.1f} m³  |  "
                 f"PTAR: {estado.volumen_descargado_acumulado_m3:.1f} m³\n"

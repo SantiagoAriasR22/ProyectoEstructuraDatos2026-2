@@ -286,6 +286,177 @@ class TestSimuladorRed(unittest.TestCase):
         ok_masa, error = sim.verificar_conservacion_masa()
         self.assertTrue(ok_masa, f"Error de conservación de masa: {error}")
 
+    def test_progreso_frente_avanza_con_el_tiempo_de_transito(self) -> None:
+        """Animación: 180 m a 1 m/s = 3 pasos; el frente pasa por 1/3, 2/3 y 1.0."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("M1", NodoRed(id="M1", tipo=TipoNodo.MANHOLE))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        # P0 tarda 1 paso en llevar el agua a M1; P1 tarda 3 pasos en llegar a T1.
+        grafo.agregar_arista("P0", "S1", "M1", _tuberia("P0", "S1", "M1", 60.0, 1.0))
+        grafo.agregar_arista("P1", "M1", "T1", _tuberia("P1", "M1", "T1", 180.0, 1.0))
+
+        escenario = EscenarioLluvia(
+            id="E_FRENTE",
+            nombre="Frente",
+            intensidades_mm_h=[100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            duracion_min=6,
+            intervalo_min=1,
+        )
+        sim = SimuladorRed(grafo)
+        sim.ejecutar(escenario)
+        progreso = [
+            sim.obtener_estado(i).estados_tuberias["P1"].progreso_frente for i in range(6)
+        ]
+
+        self.assertAlmostEqual(progreso[0], 0.0)
+        self.assertGreater(progreso[1], 0.0)
+        self.assertLess(progreso[1], 1.0)
+        self.assertGreater(progreso[2], progreso[1])
+        self.assertLess(progreso[2], 1.0)
+        self.assertAlmostEqual(progreso[3], 1.0)
+        self.assertAlmostEqual(progreso[4], 1.0)
+        self.assertAlmostEqual(progreso[5], 0.0)
+
+    def test_paso_parcial_final_no_duplica_sobrecargas(self) -> None:
+        """62 min con intervalo 5: el paso parcial 60-62 no debe disparar sobrecargas falsas."""
+        from config import ARCHIVO_DATASET_DEFECTO
+        from servicios.cargador_datos import cargar_red_y_escenarios
+
+        if not ARCHIVO_DATASET_DEFECTO.exists():
+            self.skipTest("DataSetBicentenario.xlsx no está presente.")
+
+        grafo, escenarios = cargar_red_y_escenarios(ARCHIVO_DATASET_DEFECTO)
+        moderate = escenarios[2]
+        for intervalo in (3, 4, 5):
+            sim = SimuladorRed(grafo)
+            hist = sim.ejecutar(moderate, duracion_min=62, intervalo_min=intervalo)
+            penultimo = hist.obtener(len(hist) - 2)
+            ultimo = hist.obtener_ultimo()
+            sob_pen = sum(1 for e in penultimo.estados_tuberias.values() if e.en_sobrecarga)
+            sob_ult = sum(1 for e in ultimo.estados_tuberias.values() if e.en_sobrecarga)
+            # Con lluvia constante, el último paso no puede casi duplicar las sobrecargas del anterior.
+            self.assertLessEqual(sob_ult, sob_pen + 2, f"intervalo={intervalo}: {sob_pen} -> {sob_ult}")
+            ok_masa, error = sim.verificar_conservacion_masa()
+            self.assertTrue(ok_masa, f"intervalo={intervalo}: error de masa {error}")
+
+    def test_corte_de_lluvia_permite_el_vaciado_de_la_red(self) -> None:
+        """La lluvia cesa en el minuto 15 y la red sigue drenando hasta vaciarse."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "T1", _tuberia("P1", "S1", "T1", 60.0, 0.05))
+
+        escenario = EscenarioLluvia(
+            id="E_CORTE",
+            nombre="Corte",
+            intensidades_mm_h=[100.0],
+            duracion_min=60,
+            intervalo_min=1,
+            es_constante=True,
+        )
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(
+            escenario,
+            duracion_min=60,
+            intervalo_min=1,
+            duracion_lluvia_min=15,
+        )
+
+        self.assertEqual(len(historial), 60)
+        for indice in range(15):
+            self.assertAlmostEqual(historial.obtener(indice).intensidad_mm_h, 100.0)
+        for indice in range(15, 60):
+            self.assertAlmostEqual(historial.obtener(indice).intensidad_mm_h, 0.0)
+
+        self.assertGreater(historial.obtener(14).estados_tuberias["P1"].utilizacion_pct, 0.0)
+        self.assertAlmostEqual(historial.obtener(59).estados_tuberias["P1"].utilizacion_pct, 0.0)
+        self.assertLess(
+            historial.obtener(40).estados_tuberias["P1"].utilizacion_pct,
+            historial.obtener(15).estados_tuberias["P1"].utilizacion_pct,
+        )
+        self.assertGreater(historial.obtener(15).volumen_almacenado_total_m3, 0.0)
+        self.assertLess(
+            historial.obtener(50).volumen_almacenado_total_m3,
+            historial.obtener(15).volumen_almacenado_total_m3,
+        )
+        self.assertAlmostEqual(
+            historial.obtener_ultimo().volumen_ingresado_acumulado_m3,
+            calcular_caudal_racional(1.0, 100.0, 1.0) * 15 * 60.0,
+            places=6,
+        )
+
+        ok_masa, error = sim.verificar_conservacion_masa()
+        self.assertTrue(ok_masa, f"Error de conservación de masa tras el corte: {error}")
+
+        with self.assertRaises(ValueError):
+            sim.ejecutar(escenario, duracion_lluvia_min=-1)
+
+    def test_corte_de_lluvia_parcial_con_intervalo_mayor(self) -> None:
+        """Intervalo [10, 15) con corte en 12 y 10 mm/h => 4 mm/h efectivos."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "T1", _tuberia("P1", "S1", "T1", 60.0, 1.0))
+
+        escenario = EscenarioLluvia(
+            id="E_PARCIAL",
+            nombre="Parcial",
+            intensidades_mm_h=[10.0],
+            duracion_min=25,
+            intervalo_min=5,
+            es_constante=True,
+        )
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(
+            escenario,
+            duracion_min=25,
+            intervalo_min=5,
+            duracion_lluvia_min=12,
+        )
+
+        self.assertEqual(len(historial), 5)
+        self.assertAlmostEqual(historial.obtener(0).intensidad_mm_h, 10.0)
+        self.assertAlmostEqual(historial.obtener(1).intensidad_mm_h, 10.0)
+        self.assertAlmostEqual(historial.obtener(2).intensidad_mm_h, 4.0)
+        self.assertAlmostEqual(historial.obtener(3).intensidad_mm_h, 0.0)
+        self.assertAlmostEqual(historial.obtener(4).intensidad_mm_h, 0.0)
+        ok_masa, error = sim.verificar_conservacion_masa()
+        self.assertTrue(ok_masa, f"Error de conservación de masa: {error}")
+
+    def test_duracion_lluvia_none_conserva_el_comportamiento(self) -> None:
+        """Con duracion_lluvia_min=None (o mayor que la simulación) nada cambia."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "T1", _tuberia("P1", "S1", "T1", 60.0, 1.0))
+
+        escenario = EscenarioLluvia(
+            id="E_COMPAT",
+            nombre="Compatibilidad",
+            intensidades_mm_h=[100.0],
+            duracion_min=20,
+            intervalo_min=1,
+            es_constante=True,
+        )
+        historial_base = SimuladorRed(grafo).ejecutar(escenario)
+        historial_none = SimuladorRed(grafo).ejecutar(escenario, duracion_lluvia_min=None)
+        historial_largo = SimuladorRed(grafo).ejecutar(escenario, duracion_lluvia_min=999)
+
+        self.assertEqual(len(historial_base), len(historial_none))
+        self.assertEqual(len(historial_base), len(historial_largo))
+        for base, sin_corte, corte_largo in zip(historial_base, historial_none, historial_largo):
+            self.assertEqual(base.estados_tuberias, sin_corte.estados_tuberias)
+            self.assertEqual(base.estados_tuberias, corte_largo.estados_tuberias)
+            self.assertAlmostEqual(
+                base.volumen_ingresado_acumulado_m3,
+                sin_corte.volumen_ingresado_acumulado_m3,
+            )
+            self.assertAlmostEqual(
+                base.volumen_ingresado_acumulado_m3,
+                corte_largo.volumen_ingresado_acumulado_m3,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

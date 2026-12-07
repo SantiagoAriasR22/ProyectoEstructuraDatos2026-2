@@ -164,33 +164,83 @@ class SimuladorRed:
         suma_qmax = sum(t.capacidad_max_m3s for t in salientes)
         return [volumen_disponible * (t.capacidad_max_m3s / suma_qmax) for t in salientes]
 
+    def _progreso_frente(self, cola: Cola[float], vol_salido: float) -> float:
+        """Fracción del recorrido cubierta por el frente de agua (0.0 a 1.0).
+
+        La Cola de tránsito almacena los volúmenes desde el frente (índice 0,
+        el próximo a salir) hasta la entrada (índice N-1, el recién encolado).
+        Se recorre con ``como_lista()`` sin modificarla ni vaciarla.
+        """
+        if vol_salido > 0.0:
+            # En este paso el agua alcanzó (o terminó de salir hacia) el destino.
+            return 1.0
+
+        volumenes = cola.como_lista()
+        n = len(volumenes)
+        if n == 0:
+            return 0.0
+
+        for indice, volumen in enumerate(volumenes):
+            if volumen > 0.0:
+                # idx 0 (frente) => 1.0 ; idx N-1 (recién entrado) => 1/N
+                return min(1.0, max(0.0, (n - indice) / n))
+        return 0.0
+
     def _intensidad_paso(
         self,
         escenario: EscenarioLluvia,
         inicio_min: float,
         fin_min: float,
+        duracion_lluvia_min: int | None = None,
     ) -> float:
-        """Intensidad representativa del paso [inicio_min, fin_min)."""
+        """Intensidad representativa del paso [inicio_min, fin_min).
+
+        Si ``duracion_lluvia_min`` no es None, la lluvia se corta en ese minuto:
+        el tramo del intervalo posterior al corte aporta 0 mm/h y el promedio se
+        pondera sobre la duración completa del intervalo.
+        """
         perfil = escenario.intensidades_mm_h
         if not perfil:
             return 0.0
+
+        fin_lluvia = fin_min
+        if duracion_lluvia_min is not None:
+            fin_lluvia = min(fin_min, float(duracion_lluvia_min))
+            if fin_lluvia <= inicio_min:
+                return 0.0
+
+        # Sin corte (o corte posterior al intervalo): comportamiento histórico.
+        if fin_lluvia >= fin_min:
+            if escenario.es_constante:
+                # Un escenario constante se mantiene durante toda la simulación.
+                return float(perfil[0])
+            return intensidad_media_perfil(perfil, inicio_min, fin_min)
+
+        # Intervalo parcialmente lluvioso: promedio ponderado por el tiempo real.
+        fraccion_lluviosa = (fin_lluvia - inicio_min) / (fin_min - inicio_min)
         if escenario.es_constante:
-            # Un escenario constante se mantiene durante toda la simulación,
-            # aunque se pida una duración mayor que la del perfil original.
-            return float(perfil[0])
-        return intensidad_media_perfil(perfil, inicio_min, fin_min)
+            return float(perfil[0]) * fraccion_lluviosa
+        promedio_lluvioso = intensidad_media_perfil(perfil, inicio_min, fin_lluvia)
+        return promedio_lluvioso * fraccion_lluviosa
 
     def ejecutar(
         self,
         escenario: EscenarioLluvia,
         duracion_min: int | None = None,
         intervalo_min: int | None = None,
+        duracion_lluvia_min: int | None = None,
     ) -> ListaEnlazada[EstadoInstante]:
-        """Ejecuta la simulación completa para un escenario y retorna el historial."""
+        """Ejecuta la simulación completa para un escenario y retorna el historial.
+
+        ``duracion_lluvia_min`` es opcional: si se indica, la lluvia cesa en ese
+        minuto y la red sigue drenando pozos y colas hasta el final.
+        """
         duracion = duracion_min if duracion_min is not None else escenario.duracion_min
         intervalo = intervalo_min if intervalo_min is not None else escenario.intervalo_min
         if duracion <= 0 or intervalo <= 0:
             raise ValueError("La duración y el intervalo de simulación deben ser positivos.")
+        if duracion_lluvia_min is not None and duracion_lluvia_min < 0:
+            raise ValueError("La duración de la lluvia no puede ser negativa.")
 
         num_pasos = max(1, math.ceil(duracion / intervalo))
 
@@ -214,12 +264,20 @@ class SimuladorRed:
             if dt_min <= 0:
                 break
             dt_seg = dt_min * 60.0
+            # Fraccion del intervalo nominal que dura este paso (1.0 normal; <1.0 en el ultimo paso parcial).
+            # Cada posicion de la Cola de transito guarda el volumen de un intervalo COMPLETO, asi que en un
+            # paso parcial solo puede salir esa misma fraccion; el resto sigue dentro de la tuberia.
+            fraccion_paso = dt_min / intervalo
             intensidad = self._intensidad_paso(
-                escenario, float(tiempo_min), float(tiempo_min + dt_min)
+                escenario,
+                float(tiempo_min),
+                float(tiempo_min + dt_min),
+                duracion_lluvia_min=duracion_lluvia_min,
             )
 
             # Fase 1: Extraer el volumen que llega al final de cada tubería en este paso
             llegadas_por_nodo: TablaHash[str, float] = TablaHash()
+            salidas_paso: TablaHash[str, float] = TablaHash()
             for nid in nodos_ids:
                 llegadas_por_nodo.insertar(nid, 0.0)
 
@@ -227,7 +285,11 @@ class SimuladorRed:
                 assert isinstance(tuberia, Tuberia)
                 cola_t = colas_transito.obtener(tuberia.id)
                 assert cola_t is not None
-                vol_saliente = cola_t.desencolar()
+                vol_frente = cola_t.desencolar()
+                # En el paso parcial solo sale la fraccion proporcional al tiempo transcurrido;
+                # el resto se queda contabilizado como volumen en transito (no se pierde masa).
+                vol_saliente = vol_frente * fraccion_paso
+                salidas_paso.insertar(tuberia.id, vol_saliente)
 
                 vol_actual_t = vol_en_tuberia.obtener(tuberia.id) or 0.0
                 vol_en_tuberia.insertar(tuberia.id, vol_actual_t - vol_saliente)
@@ -321,6 +383,9 @@ class SimuladorRed:
                         utilizacion_pct=utilizacion,
                         caudal_demanda_m3s=q_demanda,
                         exceso_m3s=exceso,
+                        progreso_frente=self._progreso_frente(
+                            cola_t, salidas_paso.obtener(tuberia.id) or 0.0
+                        ),
                     )
 
                 # Balance del pozo: lo que no se transportó se embalsa, con tope.
@@ -349,6 +414,7 @@ class SimuladorRed:
                 volumen_almacenado_total_m3=vol_almacenado_total,
                 volumen_rebosado_m3=vol_rebosado_acum,
                 volumen_descargado_acumulado_m3=vol_descargado_acum,
+                dt_min=float(dt_min),
             )
             self.historial.agregar_al_final(estado_paso)
 

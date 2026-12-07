@@ -113,9 +113,34 @@ class TestReportesYComparacion(unittest.TestCase):
             self.assertTrue(ruta.exists())
             self.assertIn("Lluvia Leve", ruta.read_text(encoding="utf-8"))
 
+    def test_series_temporales_del_resumen(self) -> None:
+        """Las series de las gráficas tienen la longitud y monotonía esperadas."""
+        sim = SimuladorRed(self.grafo, velocidad_referencia_ms=1.0)
+        historial = sim.ejecutar(self.escenario_fuerte)
+        resumen = analizar_escenario(self.escenario_fuerte, historial)
+
+        n = len(historial)
+        self.assertEqual(resumen.tiempos_min, [0, 1, 2, 3, 4])
+        self.assertEqual(resumen.duracion_simulada_min, 5)
+        self.assertEqual(len(resumen.serie_q_ptar), n)
+        self.assertEqual(len(resumen.serie_rebose_acum), n)
+        self.assertEqual(len(resumen.serie_sobrecargadas), n)
+        self.assertGreaterEqual(max(resumen.serie_sobrecargadas), 1)
+        self.assertEqual(len(resumen.series_tuberias), 2)
+
+        for serie in resumen.series_tuberias.values():
+            for clave in ("q_trans", "q_dem", "utilizacion", "sobrecarga", "vol_acum"):
+                self.assertEqual(len(serie[clave]), n)
+            volumenes = serie["vol_acum"]
+            self.assertTrue(all(b >= a for a, b in zip(volumenes, volumenes[1:])))
+            self.assertIsInstance(serie["qmax"], float)
+            self.assertIn(serie["minuto_primera_llegada"], (None, 0, 1, 2, 3, 4))
+
     def test_integracion_dataset_demo_bicentenario(self) -> None:
         """Verifica carga completa del dataset demo (Anexo 2), rutas a PTAR y conservación de masa."""
         ruta_demo = DATA_DIR / "demo_bicentenario"
+        if not ruta_demo.exists():
+            self.skipTest("El dataset demo no está presente en el entorno.")
         grafo, escenarios = cargar_red_y_escenarios(ruta_demo)
 
         self.assertEqual(grafo.cantidad_nodos(), 46)

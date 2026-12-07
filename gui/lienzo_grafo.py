@@ -1,4 +1,14 @@
-"""Lienzo interactivo para visualizar el grafo dirigido y su escala de colores (RF03, RF07)."""
+"""Lienzo interactivo para visualizar el grafo dirigido y su escala de colores.
+
+Incluye animación de llenado progresivo y flujo continuo (RF03 y RF07):
+- Capa base gris: topología fija de la red con flecha sutil al destino.
+- Capa de agua: se llena desde el origen hasta el frente real de la tubería.
+- Capa de corriente: línea punteada animada sobre el tramo con agua.
+
+Los ítems del Canvas se crean una sola vez (al cargar el grafo o al redimensionar)
+y se actualizan con ``coords``/``itemconfigure`` en cada fotograma, evitando
+parpadeos y manteniendo la animación fluida.
+"""
 
 from __future__ import annotations
 
@@ -10,19 +20,23 @@ from typing import Callable
 from config import (
     COLOR_CAPACIDAD_EXCEDIDA,
     ESCALA_COLORES,
-    ESTADO_CAPACIDAD_EXCEDIDA,
     obtener_color_y_estado,
 )
 from estructuras.grafo import GrafoDirigido
-from modelos.estado_simulacion import EstadoInstante
+from modelos.estado_simulacion import EstadoInstante, EstadoTuberia
 from modelos.nodo_red import NodoRed, TipoNodo
 from modelos.tuberia import Tuberia
 
 
 class LienzoGrafo(ttk.Frame):
-    """Dibuja nodos y tuberías dirigidas con colores dinámicos según porcentaje de utilización."""
+    """Dibuja nodos y tuberías dirigidas con colores y animación de flujo."""
 
     RADIO_NODO = 14
+    COLOR_TUBO_BASE = "#CFD8DC"
+    COLOR_FLUJO = "#E3F2FD"
+    COLOR_RESALTADO = "#1ABC9C"
+    ANCHO_FLUJO = 1.5
+    PATRON_FLUJO = (6, 8)
 
     def __init__(
         self,
@@ -37,12 +51,20 @@ class LienzoGrafo(ttk.Frame):
         self._nodos_resaltados: set[str] = set()
         self._posiciones_norm: dict[str, tuple[float, float]] = {}
 
+        # Ítems persistentes del Canvas (no se recrean en cada fotograma)
+        self._items_tuberia: dict[str, dict[str, int]] = {}
+        self._items_nodo: dict[str, dict[str, int]] = {}
+        self._geometria: dict[str, tuple[float, float, float, float]] = {}
+        self._fase_flujo: int = 0
+        self._dashoffset_soportado: bool | None = None
+
         self.canvas = tk.Canvas(self, bg="#FAFAFA", highlightthickness=1, highlightbackground="#CCCCCC")
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.canvas.bind("<Configure>", lambda _e: self.redibujar())
 
         self._construir_leyenda()
 
+    # ------------------------------------------------------------------ leyenda
     def _construir_leyenda(self) -> None:
         barra = ttk.Frame(self, padding=(6, 4))
         barra.pack(fill=tk.X)
@@ -68,6 +90,7 @@ class LienzoGrafo(ttk.Frame):
             cuadro.pack(side=tk.LEFT, padx=(4, 2))
             ttk.Label(barra, text=texto, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(0, 4))
 
+    # ------------------------------------------------------------------ API
     def cargar_grafo(self, grafo: GrafoDirigido) -> None:
         """Asigna un nuevo grafo y calcula coordenadas normalizadas en [0, 1]."""
         self._grafo = grafo
@@ -77,20 +100,55 @@ class LienzoGrafo(ttk.Frame):
         self._calcular_posiciones()
         self.redibujar()
 
-    def actualizar_estado(self, estado: EstadoInstante | None) -> None:
+    def actualizar_estado(
+        self,
+        estado: EstadoInstante | None,
+        estado_siguiente: EstadoInstante | None = None,
+        alpha: float = 0.0,
+        fase_flujo: int = 0,
+    ) -> None:
+        """Actualiza colores y avance del agua, interpolando entre dos instantes.
+
+        ``alpha`` interpola el frente entre ``estado`` (0.0) y ``estado_siguiente``
+        (1.0). Los ítems se actualizan en sitio para no parpadear.
+        """
         self._estado_actual = estado
-        self.redibujar()
+        self._fase_flujo = int(fase_flujo)
+        if self._grafo is None or not self._items_tuberia:
+            return
+
+        alpha = min(1.0, max(0.0, float(alpha)))
+        for tuberia in self._grafo.obtener_todas_las_aristas():
+            assert isinstance(tuberia, Tuberia)
+            p0 = self._progreso_de(estado, tuberia.id)
+            p1 = self._progreso_de(estado_siguiente, tuberia.id) if estado_siguiente is not None else p0
+            progreso = min(1.0, max(0.0, p0 + alpha * (p1 - p0)))
+
+            estado_t: EstadoTuberia | None = None
+            if estado is not None:
+                estado_t = estado.estados_tuberias.get(tuberia.id)
+            if estado_t is None and estado_siguiente is not None:
+                estado_t = estado_siguiente.estados_tuberias.get(tuberia.id)
+
+            self._actualizar_tuberia(tuberia.id, progreso, estado_t)
+
+        self._actualizar_nodos()
 
     def seleccionar_tuberia(self, tuberia_id: str | None) -> None:
         self._tuberia_seleccionada = tuberia_id
-        self.redibujar()
+        if self._estado_actual is not None:
+            self.actualizar_estado(self._estado_actual, None, 0.0, self._fase_flujo)
+        else:
+            for tid in self._items_tuberia:
+                self._actualizar_tuberia(tid, 0.0, None)
 
     def resaltar_nodos(self, nodos_ids: list[str]) -> None:
         self._nodos_resaltados = set(nodos_ids)
-        self.redibujar()
+        self._actualizar_nodos()
 
+    # ---------------------------------------------------------------- dibujo
     def _calcular_posiciones(self) -> None:
-        """Usa coordenadas (x, y) del dataset si existen; de lo contrario genera una grilla limpia."""
+        """Usa coordenadas (x, y) del dataset si existen; si no, genera una grilla."""
         self._posiciones_norm.clear()
         if self._grafo is None:
             return
@@ -110,10 +168,9 @@ class LienzoGrafo(ttk.Frame):
             rango_x = (max_x - min_x) or 1.0
             rango_y = (max_y - min_y) or 1.0
             for nid, x, y in con_coord:
-                # Invertimos Y para que valores mayores queden arriba como en un plano cartesiano
+                # Invertimos Y para que valores mayores queden arriba
                 self._posiciones_norm[nid] = ((x - min_x) / rango_x, 1.0 - (y - min_y) / rango_y)
         else:
-            # Disposición automática en grilla cuando el dataset no trae coordenadas
             cols = max(1, math.ceil(math.sqrt(len(nodos_ids))))
             filas = max(1, math.ceil(len(nodos_ids) / cols))
             for idx, nid in enumerate(sorted(nodos_ids)):
@@ -131,7 +188,12 @@ class LienzoGrafo(ttk.Frame):
         return px, py
 
     def redibujar(self) -> None:
+        """Reconstruye los ítems del Canvas (solo al cargar o redimensionar)."""
         self.canvas.delete("all")
+        self._items_tuberia.clear()
+        self._items_nodo.clear()
+        self._geometria.clear()
+
         if self._grafo is None:
             return
 
@@ -140,7 +202,18 @@ class LienzoGrafo(ttk.Frame):
         if ancho < 50 or alto < 50:
             return
 
-        # 1. Dibujar tuberías (aristas dirigidas)
+        self._dibujar_tuberias(ancho, alto)
+        self._dibujar_nodos(ancho, alto)
+
+        if self._estado_actual is not None:
+            self.actualizar_estado(self._estado_actual, None, 0.0, self._fase_flujo)
+        else:
+            for tid in self._items_tuberia:
+                self._actualizar_tuberia(tid, 0.0, None)
+            self._actualizar_nodos()
+
+    def _dibujar_tuberias(self, ancho: int, alto: int) -> None:
+        assert self._grafo is not None
         for tuberia in self._grafo.obtener_todas_las_aristas():
             assert isinstance(tuberia, Tuberia)
             x1, y1 = self._a_pixel(tuberia.origen, ancho, alto)
@@ -150,55 +223,73 @@ class LienzoGrafo(ttk.Frame):
             dist = math.hypot(dx, dy) or 1.0
             ux, uy = dx / dist, dy / dist
 
-            # Acortamos extremos para que la flecha termine justo en el borde del círculo del nodo
-            sx1, sy1 = x1 + ux * self.RADIO_NODO, y1 + uy * self.RADIO_NODO
-            sx2, sy2 = x2 - ux * (self.RADIO_NODO + 2), y2 - uy * (self.RADIO_NODO + 2)
+            # Recorte para que la flecha termine en el borde del círculo del nodo
+            sx1 = x1 + ux * self.RADIO_NODO
+            sy1 = y1 + uy * self.RADIO_NODO
+            sx2 = x2 - ux * (self.RADIO_NODO + 2)
+            sy2 = y2 - uy * (self.RADIO_NODO + 2)
+            self._geometria[tuberia.id] = (sx1, sy1, sx2, sy2)
 
-            util = 0.0
-            sobrecarga = False
-            if self._estado_actual is not None and tuberia.id in self._estado_actual.estados_tuberias:
-                estado_t = self._estado_actual.estados_tuberias[tuberia.id]
-                util = estado_t.utilizacion_pct
-                sobrecarga = estado_t.en_sobrecarga
-            color, _ = obtener_color_y_estado(util, sobrecarga)
-
-            es_seleccionada = tuberia.id == self._tuberia_seleccionada
-            grosor = 5 if es_seleccionada else (4 if sobrecarga else 2.5)
-            tag_arista = f"pipe:{tuberia.id}"
-
-            if es_seleccionada:
-                self.canvas.create_line(sx1, sy1, sx2, sy2, fill="#1ABC9C", width=8, capstyle=tk.ROUND)
-
-            linea_id = self.canvas.create_line(
+            tag = f"pipe:{tuberia.id}"
+            # 0) Resaltado de selección (debajo de todo)
+            resaltado = self.canvas.create_line(
                 sx1, sy1, sx2, sy2,
-                fill=color,
-                width=grosor,
-                arrow=tk.LAST,
-                arrowshape=(9, 11, 4),
-                tags=(tag_arista, "pipe"),
+                fill=self.COLOR_RESALTADO,
+                width=8,
+                capstyle=tk.ROUND,
+                state=tk.HIDDEN,
             )
-            self.canvas.tag_bind(
-                linea_id,
-                "<Button-1>",
-                lambda _e, pid=tuberia.id: self._clic_tuberia(pid),
+            # 1) Tubo base gris con flecha sutil en el destino
+            base = self.canvas.create_line(
+                sx1, sy1, sx2, sy2,
+                fill=self.COLOR_TUBO_BASE,
+                width=2,
+                arrow=tk.LAST,
+                arrowshape=(8, 10, 4),
+                tags=(tag, "pipe"),
+            )
+            # 2) Barra de llenado progresivo (agua)
+            agua = self.canvas.create_line(
+                sx1, sy1, sx1, sy1,
+                fill="#2ECC71",
+                width=4,
+                arrow=tk.LAST,
+                arrowshape=(7, 9, 3),
+                state=tk.HIDDEN,
+                tags=(tag, "pipe"),
+            )
+            # 3) Corriente animada (línea punteada fina)
+            flujo = self.canvas.create_line(
+                sx1, sy1, sx1, sy1,
+                fill=self.COLOR_FLUJO,
+                width=self.ANCHO_FLUJO,
+                dash=self.PATRON_FLUJO,
+                state=tk.HIDDEN,
+                tags=(tag, "pipe"),
             )
 
-            # Etiqueta compacta en el punto medio
             mx, my = (sx1 + sx2) / 2, (sy1 + sy2) / 2
-            lbl_id = self.canvas.create_text(
+            etiqueta = self.canvas.create_text(
                 mx, my - 7,
                 text=tuberia.id,
-                font=("Segoe UI", 7, "bold" if es_seleccionada else "normal"),
+                font=("Segoe UI", 7),
                 fill="#2C3E50",
-                tags=(tag_arista, "pipe_label"),
-            )
-            self.canvas.tag_bind(
-                lbl_id,
-                "<Button-1>",
-                lambda _e, pid=tuberia.id: self._clic_tuberia(pid),
+                tags=(tag, "pipe_label"),
             )
 
-        # 2. Dibujar nodos (alcantarillas, pozos, PTAR)
+            for item in (base, agua, flujo, etiqueta):
+                self.canvas.tag_bind(item, "<Button-1>", lambda _e, pid=tuberia.id: self._clic_tuberia(pid))
+
+            self._items_tuberia[tuberia.id] = {
+                "highlight": resaltado,
+                "base": base,
+                "agua": agua,
+                "flujo": flujo,
+                "label": etiqueta,
+            }
+
+    def _dibujar_nodos(self, ancho: int, alto: int) -> None:
+        assert self._grafo is not None
         for nid in self._grafo.obtener_todos_los_nodos():
             nodo: NodoRed = self._grafo.obtener_nodo(nid)
             px, py = self._a_pixel(nid, ancho, alto)
@@ -215,17 +306,117 @@ class LienzoGrafo(ttk.Frame):
             borde = "#00BCD4" if resaltado else "#2C3E50"
             ancho_borde = 3.5 if resaltado else 1.5
 
-            self.canvas.create_oval(
+            circulo = self.canvas.create_oval(
                 px - r, py - r, px + r, py + r,
                 fill=fill,
                 outline=borde,
                 width=ancho_borde,
             )
             etiqueta = f"{nid}" if nodo.tipo != TipoNodo.SINK else f"{nid}*"
-            self.canvas.create_text(px, py, text=etiqueta, fill=fg, font=("Segoe UI", 8, "bold"))
+            texto = self.canvas.create_text(px, py, text=etiqueta, fill=fg, font=("Segoe UI", 8, "bold"))
+
+            self._items_nodo[nid] = {"circulo": circulo, "texto": texto}
+
+    def _actualizar_nodos(self) -> None:
+        for nid, items in self._items_nodo.items():
+            resaltado = nid in self._nodos_resaltados
+            self.canvas.itemconfigure(
+                items["circulo"],
+                outline="#00BCD4" if resaltado else "#2C3E50",
+                width=3.5 if resaltado else 1.5,
+            )
+
+    # --------------------------------------------------------------- estado
+    @staticmethod
+    def _progreso_de(estado: EstadoInstante | None, tuberia_id: str) -> float:
+        if estado is None:
+            return 0.0
+        est = estado.estados_tuberias.get(tuberia_id)
+        if est is None:
+            return 0.0
+        return min(1.0, max(0.0, est.progreso_frente))
+
+    def _actualizar_tuberia(
+        self,
+        tuberia_id: str,
+        progreso: float,
+        estado_t: EstadoTuberia | None,
+    ) -> None:
+        items = self._items_tuberia.get(tuberia_id)
+        geometria = self._geometria.get(tuberia_id)
+        if items is None or geometria is None:
+            return
+
+        x1, y1, x2, y2 = geometria
+        seleccionada = tuberia_id == self._tuberia_seleccionada
+
+        self.canvas.coords(items["highlight"], x1, y1, x2, y2)
+        self.canvas.itemconfigure(
+            items["highlight"],
+            state=tk.NORMAL if seleccionada else tk.HIDDEN,
+        )
+        self.canvas.itemconfigure(items["base"], width=3 if seleccionada else 2)
+        self.canvas.itemconfigure(
+            items["label"],
+            font=("Segoe UI", 7, "bold" if seleccionada else "normal"),
+        )
+
+        if progreso <= 0.0 or estado_t is None:
+            self.canvas.itemconfigure(items["agua"], state=tk.HIDDEN)
+            self.canvas.itemconfigure(items["flujo"], state=tk.HIDDEN)
+            return
+
+        xp = x1 + progreso * (x2 - x1)
+        yp = y1 + progreso * (y2 - y1)
+        color, _ = obtener_color_y_estado(estado_t.utilizacion_pct, estado_t.en_sobrecarga)
+
+        self.canvas.coords(items["agua"], x1, y1, xp, yp)
+        self.canvas.itemconfigure(
+            items["agua"],
+            state=tk.NORMAL,
+            fill=color,
+            width=5 if seleccionada else 4,
+            arrow=tk.LAST,
+        )
+
+        hay_circulacion = estado_t.caudal_m3s > 0.0 or estado_t.progreso_frente > 0.0
+        if hay_circulacion:
+            self.canvas.coords(items["flujo"], x1, y1, xp, yp)
+            self.canvas.itemconfigure(items["flujo"], state=tk.NORMAL)
+            self._animar_corriente(items["flujo"])
+        else:
+            self.canvas.itemconfigure(items["flujo"], state=tk.HIDDEN)
+
+    def _soporta_dashoffset(self) -> bool:
+        if self._dashoffset_soportado is None:
+            item: int | None = None
+            try:
+                item = self.canvas.create_line(0, 0, 1, 1, dash=(1, 1))
+                self.canvas.itemconfigure(item, dashoffset=1)
+                self._dashoffset_soportado = True
+            except tk.TclError:
+                self._dashoffset_soportado = False
+            finally:
+                if item is not None:
+                    try:
+                        self.canvas.delete(item)
+                    except tk.TclError:
+                        pass
+        return self._dashoffset_soportado
+
+    def _animar_corriente(self, item: int) -> None:
+        if self._soporta_dashoffset():
+            desplazamiento = (self._fase_flujo * 2) % 14
+            try:
+                self.canvas.itemconfigure(item, dashoffset=desplazamiento)
+            except tk.TclError:
+                pass
+        else:
+            # Respaldo para versiones de Tk sin -dashoffset
+            patron = (6, 8) if self._fase_flujo % 2 == 0 else (4, 10)
+            self.canvas.itemconfigure(item, dash=patron)
 
     def _clic_tuberia(self, tuberia_id: str) -> None:
-        self._tuberia_seleccionada = tuberia_id
-        self.redibujar()
+        self.seleccionar_tuberia(tuberia_id)
         if self._on_seleccionar_tuberia is not None:
             self._on_seleccionar_tuberia(tuberia_id)
