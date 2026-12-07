@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 from config import obtener_color_y_estado
 from estructuras.lista_enlazada import ListaEnlazada
@@ -22,6 +22,7 @@ class ResumenTuberiaCritica:
     tuberia_id: str
     utilizacion_max_pct: float
     caudal_pico_m3s: float
+    caudal_demanda_pico_m3s: float
     capacidad_max_m3s: float
     exceso_pico_m3s: float
     minuto_pico: int
@@ -31,6 +32,11 @@ class ResumenTuberiaCritica:
     @property
     def estuvo_sobrecargada(self) -> bool:
         return self.pasos_en_sobrecarga > 0
+
+    @property
+    def deficit_pico_m3s(self) -> float:
+        """Alias de ``exceso_pico_m3s``."""
+        return self.exceso_pico_m3s
 
 
 @dataclass
@@ -48,11 +54,16 @@ class ResumenEscenario:
     volumen_ingresado_m3: float
     volumen_descargado_ptar_m3: float
     volumen_almacenado_max_m3: float
+    volumen_rebosado_m3: float
     tuberias_criticas: list[ResumenTuberiaCritica] = field(default_factory=list)
 
 
-def _mergesort_desc(items: list[T], clave: Callable[[T], float]) -> list[T]:
-    """Implementación propia de MergeSort O(n log n) en orden descendente."""
+def _mergesort_desc(items: list[T], clave: Callable[[T], Any]) -> list[T]:
+    """Implementación propia de MergeSort O(n log n) en orden descendente.
+
+    ``clave`` puede devolver un número o una tupla; en ambos casos Python
+    compara correctamente.
+    """
     if len(items) <= 1:
         return list(items)
 
@@ -74,17 +85,32 @@ def _mergesort_desc(items: list[T], clave: Callable[[T], float]) -> list[T]:
     return resultado
 
 
+def _clave_criticidad(estado: EstadoTuberia) -> tuple[float, float, float]:
+    """Criterio de orden: utilización, exceso y relación demanda/capacidad.
+
+    El tercer componente desempata tuberías saturadas al 100 %: la que recibe
+    una demanda relativa mayor es más crítica, sin depender de acumulaciones
+    artificiales de minutos anteriores.
+    """
+    relacion = (
+        estado.caudal_demanda_m3s / estado.capacidad_max_m3s
+        if estado.capacidad_max_m3s > 0
+        else 0.0
+    )
+    return (estado.utilizacion_pct, estado.exceso_m3s, relacion)
+
+
 def identificar_tuberias_criticas(
     estado: EstadoInstante,
     top_n: int | None = 10,
     solo_sobrecargadas: bool = False,
 ) -> list[EstadoTuberia]:
-    """Clasifica tuberías en un instante t de mayor a menor porcentaje de utilización (RF10)."""
+    """Clasifica tuberías en un instante t de mayor a menor criticidad (RF10)."""
     candidatas = list(estado.estados_tuberias.values())
     if solo_sobrecargadas:
         candidatas = [e for e in candidatas if e.en_sobrecarga]
 
-    ordenadas = _mergesort_desc(candidatas, lambda e: e.utilizacion_pct)
+    ordenadas = _mergesort_desc(candidatas, _clave_criticidad)
     if top_n is not None:
         return ordenadas[:top_n]
     return ordenadas
@@ -114,7 +140,7 @@ def analizar_escenario(
 
         for tid, est_t in estado.estados_tuberias.items():
             prev = acumulado.obtener(tid)
-            _, nombre_estado = obtener_color_y_estado(est_t.utilizacion_pct)
+            _, nombre_estado = obtener_color_y_estado(est_t.utilizacion_pct, est_t.en_sobrecarga)
             if prev is None:
                 acumulado.insertar(
                     tid,
@@ -122,6 +148,7 @@ def analizar_escenario(
                         tuberia_id=tid,
                         utilizacion_max_pct=est_t.utilizacion_pct,
                         caudal_pico_m3s=est_t.caudal_m3s,
+                        caudal_demanda_pico_m3s=est_t.caudal_demanda_m3s,
                         capacidad_max_m3s=est_t.capacidad_max_m3s,
                         exceso_pico_m3s=est_t.exceso_m3s,
                         minuto_pico=estado.tiempo_min,
@@ -132,15 +159,21 @@ def analizar_escenario(
             else:
                 if est_t.en_sobrecarga:
                     prev.pasos_en_sobrecarga += 1
+                if est_t.caudal_demanda_m3s > prev.caudal_demanda_pico_m3s:
+                    prev.caudal_demanda_pico_m3s = est_t.caudal_demanda_m3s
+                if est_t.exceso_m3s > prev.exceso_pico_m3s:
+                    prev.exceso_pico_m3s = est_t.exceso_m3s
                 if est_t.utilizacion_pct > prev.utilizacion_max_pct:
                     prev.utilizacion_max_pct = est_t.utilizacion_pct
                     prev.caudal_pico_m3s = est_t.caudal_m3s
-                    prev.exceso_pico_m3s = est_t.exceso_m3s
                     prev.minuto_pico = estado.tiempo_min
                     prev.estado_maximo = nombre_estado
 
     assert ultimo_estado is not None
-    criticas_ordenadas = _mergesort_desc(acumulado.valores(), lambda r: r.utilizacion_max_pct)
+    criticas_ordenadas = _mergesort_desc(
+        acumulado.valores(),
+        lambda r: (r.utilizacion_max_pct, r.exceso_pico_m3s),
+    )
     sobrecargadas = sum(1 for r in criticas_ordenadas if r.estuvo_sobrecargada)
     mas_critica = criticas_ordenadas[0].tuberia_id if criticas_ordenadas else "N/A"
     util_max_global = criticas_ordenadas[0].utilizacion_max_pct if criticas_ordenadas else 0.0
@@ -157,6 +190,7 @@ def analizar_escenario(
         volumen_ingresado_m3=ultimo_estado.volumen_ingresado_acumulado_m3,
         volumen_descargado_ptar_m3=ultimo_estado.volumen_descargado_acumulado_m3,
         volumen_almacenado_max_m3=vol_almacenado_max,
+        volumen_rebosado_m3=ultimo_estado.volumen_rebosado_m3,
         tuberias_criticas=criticas_ordenadas,
     )
 
@@ -165,7 +199,11 @@ def comparar_escenarios(resumenes: list[ResumenEscenario]) -> list[ResumenEscena
     """Ordena los escenarios de mayor a menor exigencia hidráulica (RF11)."""
     return _mergesort_desc(
         resumenes,
-        lambda r: (r.cantidad_tuberias_sobrecargadas * 1000.0) + r.utilizacion_max_global_pct,
+        lambda r: (
+            r.cantidad_tuberias_sobrecargadas,
+            r.utilizacion_max_global_pct,
+            r.volumen_rebosado_m3,
+        ),
     )
 
 
@@ -175,20 +213,22 @@ def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str
         f"=== REPORTE DE SIMULACIÓN: {resumen.nombre_escenario} ({resumen.escenario_id}) ===",
         f"Duración analizada: {resumen.duracion_min} min",
         f"Tubería más crítica: {resumen.tuberia_mas_critica} ({resumen.utilizacion_max_global_pct:.2f}%)",
-        f"Tuberías con sobrecarga (>100%): {resumen.cantidad_tuberias_sobrecargadas}",
+        f"Tuberías con sobrecarga (demanda > Qmax): {resumen.cantidad_tuberias_sobrecargadas}",
         f"Caudal pico en descarga (PTAR Punta Canoa): {resumen.caudal_pico_ptar_m3s:.4f} m³/s (min {resumen.minuto_pico_ptar})",
         f"Volumen ingresado total: {resumen.volumen_ingresado_m3:.2f} m³",
         f"Volumen descargado en PTAR: {resumen.volumen_descargado_ptar_m3:.2f} m³",
         f"Volumen máximo almacenado en pozos: {resumen.volumen_almacenado_max_m3:.2f} m³",
+        f"Volumen rebosado en pozos: {resumen.volumen_rebosado_m3:.2f} m³",
         "",
         f"Top {min(top_n, len(resumen.tuberias_criticas))} tuberías por utilización máxima:",
-        f"{'Tubería':<10} {'Uso Máx (%)':>12} {'Q Pico (m³/s)':>14} {'Qmax (m³/s)':>12} {'Min Pico':>9} {'Pasos >100%':>12}  Estado",
-        "-" * 86,
+        f"{'Tubería':<10} {'Uso Máx (%)':>12} {'Q Trans':>10} {'Q Dem':>10} {'Exceso':>10} {'Qmax':>10} {'Min':>6} {'Pasos sob.':>11}  Estado",
+        "-" * 108,
     ]
     for item in resumen.tuberias_criticas[:top_n]:
         lineas.append(
-            f"{item.tuberia_id:<10} {item.utilizacion_max_pct:>11.2f}% {item.caudal_pico_m3s:>14.4f} "
-            f"{item.capacidad_max_m3s:>12.4f} {item.minuto_pico:>9d} {item.pasos_en_sobrecarga:>12d}  {item.estado_maximo}"
+            f"{item.tuberia_id:<10} {item.utilizacion_max_pct:>11.2f}% {item.caudal_pico_m3s:>10.4f} "
+            f"{item.caudal_demanda_pico_m3s:>10.4f} {item.exceso_pico_m3s:>10.4f} "
+            f"{item.capacidad_max_m3s:>10.4f} {item.minuto_pico:>6d} {item.pasos_en_sobrecarga:>12d}  {item.estado_maximo}"
         )
     return "\n".join(lineas)
 
@@ -198,20 +238,22 @@ def generar_reporte_comparativo(resumenes: list[ResumenEscenario]) -> str:
     ordenados = comparar_escenarios(resumenes)
     lineas = [
         "=== COMPARACIÓN DE ESCENARIOS DE PRECIPITACIÓN ===",
-        f"{'Escenario':<24} {'Uso Máx (%)':>12} {'Crítica':>9} {'Sobrecarg.':>11} {'Q Pico PTAR':>13} {'Vol. PTAR (m³)':>15}",
-        "-" * 90,
+        f"{'Escenario':<24} {'Uso Máx (%)':>12} {'Crítica':>9} {'Sobrecarg.':>11} {'Q Pico PTAR':>13} {'Vol. PTAR (m³)':>15} {'Rebose (m³)':>13}",
+        "-" * 104,
     ]
     for r in ordenados:
         lineas.append(
             f"{r.nombre_escenario:<24} {r.utilizacion_max_global_pct:>11.2f}% {r.tuberia_mas_critica:>9} "
-            f"{r.cantidad_tuberias_sobrecargadas:>11d} {r.caudal_pico_ptar_m3s:>13.4f} {r.volumen_descargado_ptar_m3:>15.2f}"
+            f"{r.cantidad_tuberias_sobrecargadas:>11d} {r.caudal_pico_ptar_m3s:>13.4f} "
+            f"{r.volumen_descargado_ptar_m3:>15.2f} {r.volumen_rebosado_m3:>13.2f}"
         )
     if ordenados:
         lineas.append("")
         lineas.append(
             f"Escenario de mayor exigencia: {ordenados[0].nombre_escenario} "
             f"({ordenados[0].cantidad_tuberias_sobrecargadas} tuberías sobrecargadas, "
-            f"máximo {ordenados[0].utilizacion_max_global_pct:.2f}%)."
+            f"máximo {ordenados[0].utilizacion_max_global_pct:.2f}%, "
+            f"rebose {ordenados[0].volumen_rebosado_m3:.2f} m³)."
         )
     return "\n".join(lineas)
 

@@ -5,17 +5,34 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class EstadoTuberia:
-    """Estado hidráulico de una tubería en un instante t."""
+    """Estado hidráulico de una tubería en un instante t.
+
+    Semántica de los caudales:
+    - ``caudal_m3s``: caudal realmente transportado (encolado) por la tubería,
+      acotado por ``capacidad_max_m3s``. Es la base de ``utilizacion_pct``.
+    - ``caudal_demanda_m3s``: caudal instantáneo demandado en este intervalo
+      (reparto de la lluvia y de las llegadas de aguas arriba). No incluye el
+      volumen embalsado en pasos anteriores.
+    - ``exceso_m3s`` / ``deficit_m3s``: diferencia positiva entre la demanda
+      instantánea y la capacidad máxima.
+    """
 
     tuberia_id: str
     caudal_m3s: float
     capacidad_max_m3s: float
     utilizacion_pct: float
+    caudal_demanda_m3s: float = 0.0
     exceso_m3s: float = 0.0
 
     @property
+    def deficit_m3s(self) -> float:
+        """Alias de ``exceso_m3s``: caudal demandado que no puede transportarse."""
+        return self.exceso_m3s
+
+    @property
     def en_sobrecarga(self) -> bool:
-        return self.utilizacion_pct > 100.0
+        """True si la demanda instantánea supera la capacidad máxima."""
+        return self.exceso_m3s > 0.0
 
 
 @dataclass
@@ -31,4 +48,5 @@ class EstadoInstante:
     volumen_ingresado_acumulado_m3: float = 0.0
     volumen_en_transito_m3: float = 0.0
     volumen_almacenado_total_m3: float = 0.0
+    volumen_rebosado_m3: float = 0.0
     volumen_descargado_acumulado_m3: float = 0.0

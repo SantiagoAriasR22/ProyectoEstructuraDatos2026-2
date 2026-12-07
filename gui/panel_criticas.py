@@ -51,19 +51,21 @@ class PanelCriticas(ttk.Frame):
         marco_tabla = ttk.LabelFrame(self, text="Tuberías Críticas (Top por utilización)", padding=6)
         marco_tabla.pack(fill=tk.BOTH, expand=True)
 
-        columnas = ("id", "uso", "caudal", "qmax", "estado")
+        columnas = ("id", "uso", "trans", "dem", "qmax", "estado")
         self.tabla = ttk.Treeview(marco_tabla, columns=columnas, show="headings", height=12)
         self.tabla.heading("id", text="ID")
         self.tabla.heading("uso", text="Uso %")
-        self.tabla.heading("caudal", text="Q (m³/s)")
+        self.tabla.heading("trans", text="Q trans.")
+        self.tabla.heading("dem", text="Q dem.")
         self.tabla.heading("qmax", text="Qmax")
         self.tabla.heading("estado", text="Estado")
 
-        self.tabla.column("id", width=52, anchor=tk.CENTER)
-        self.tabla.column("uso", width=66, anchor=tk.E)
-        self.tabla.column("caudal", width=72, anchor=tk.E)
-        self.tabla.column("qmax", width=62, anchor=tk.E)
-        self.tabla.column("estado", width=130, anchor=tk.W)
+        self.tabla.column("id", width=48, anchor=tk.CENTER)
+        self.tabla.column("uso", width=62, anchor=tk.E)
+        self.tabla.column("trans", width=66, anchor=tk.E)
+        self.tabla.column("dem", width=66, anchor=tk.E)
+        self.tabla.column("qmax", width=58, anchor=tk.E)
+        self.tabla.column("estado", width=128, anchor=tk.W)
 
         scroll = ttk.Scrollbar(marco_tabla, orient=tk.VERTICAL, command=self.tabla.yview)
         self.tabla.configure(yscrollcommand=scroll.set)
@@ -87,8 +89,9 @@ class PanelCriticas(ttk.Frame):
                 f"Descarga PTAR Punta Canoa: {estado.caudal_descarga_ptar_m3s:.4f} m³/s\n"
                 f"Vol. Ingresado: {estado.volumen_ingresado_acumulado_m3:.1f} m³  |  "
                 f"PTAR: {estado.volumen_descargado_acumulado_m3:.1f} m³\n"
-                f"Vol. Almacenado en pozos: {estado.volumen_almacenado_total_m3:.1f} m³\n"
-                f"Tuberías en sobrecarga (>100%): {sobrecargadas}  |  Conservación masa: {texto_masa}"
+                f"Vol. Almacenado en pozos: {estado.volumen_almacenado_total_m3:.1f} m³  |  "
+                f"Rebosado: {estado.volumen_rebosado_m3:.1f} m³\n"
+                f"Tuberías en sobrecarga (demanda > Qmax): {sobrecargadas}  |  Conservación masa: {texto_masa}"
             )
         )
 
@@ -96,7 +99,7 @@ class PanelCriticas(ttk.Frame):
         self.tabla.delete(*self.tabla.get_children())
         criticas = identificar_tuberias_criticas(estado, top_n=15)
         for est in criticas:
-            _, desc_estado = obtener_color_y_estado(est.utilizacion_pct)
+            _, desc_estado = obtener_color_y_estado(est.utilizacion_pct, est.en_sobrecarga)
             self.tabla.insert(
                 "",
                 tk.END,
@@ -105,6 +108,7 @@ class PanelCriticas(ttk.Frame):
                     est.tuberia_id,
                     f"{est.utilizacion_pct:.1f}%",
                     f"{est.caudal_m3s:.4f}",
+                    f"{est.caudal_demanda_m3s:.4f}",
                     f"{est.capacidad_max_m3s:.2f}",
                     desc_estado,
                 ),
@@ -118,10 +122,13 @@ class PanelCriticas(ttk.Frame):
         linea_estado = "Estado actual: sin simulación ejecutada."
         if estado is not None and tuberia.id in estado.estados_tuberias:
             est = estado.estados_tuberias[tuberia.id]
-            _, desc = obtener_color_y_estado(est.utilizacion_pct)
+            _, desc = obtener_color_y_estado(est.utilizacion_pct, est.en_sobrecarga)
+            estado_texto = "SOBRECARGADA (demanda > Qmax)" if est.en_sobrecarga else "Normal"
             linea_estado = (
-                f"Q(t): {est.caudal_m3s:.4f} m³/s  |  Uso: {est.utilizacion_pct:.1f}% ({desc})\n"
-                f"Exceso retenido en origen: {est.exceso_m3s:.4f} m³/s"
+                f"Q transportado: {est.caudal_m3s:.4f} m³/s  |  Uso: {est.utilizacion_pct:.1f}% ({desc})\n"
+                f"Q demandado: {est.caudal_demanda_m3s:.4f} m³/s  |  "
+                f"Exceso: {est.exceso_m3s:.4f} m³/s\n"
+                f"Estado: {estado_texto}"
             )
 
         self._lbl_tuberia.configure(

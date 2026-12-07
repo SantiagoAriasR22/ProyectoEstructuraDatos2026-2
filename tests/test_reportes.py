@@ -66,6 +66,34 @@ class TestReportesYComparacion(unittest.TestCase):
         self.assertIn("Tormenta Fuerte", texto_reporte)
         self.assertIn("P2", texto_reporte)
         self.assertIn("PTAR Punta Canoa", texto_reporte)
+        self.assertIn("Volumen rebosado", texto_reporte)
+        self.assertGreaterEqual(resumen.volumen_rebosado_m3, 0.0)
+
+    def test_desempate_criticas_por_demanda_relativa(self) -> None:
+        """Dos tuberías al 100 % se ordenan por exceso/demanda, no por acumulación."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=2.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_nodo("T2", NodoRed(id="T2", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "T1", Tuberia("P1", "S1", "T1", 60.0, 0.3, 0.01, 0.013, 0.10))
+        grafo.agregar_arista("P2", "S1", "T2", Tuberia("P2", "S1", "T2", 60.0, 0.5, 0.01, 0.013, 0.20))
+
+        escenario = EscenarioLluvia(
+            id="E_TIE",
+            nombre="Empate",
+            intensidades_mm_h=[100.0],
+            duracion_min=1,
+            intervalo_min=1,
+            es_constante=True,
+        )
+        sim = SimuladorRed(grafo)
+        estado = sim.ejecutar(escenario).obtener_ultimo()
+        criticas = identificar_tuberias_criticas(estado, top_n=2)
+
+        self.assertEqual([c.tuberia_id for c in criticas], ["P2", "P1"])
+        self.assertAlmostEqual(criticas[0].utilizacion_pct, 100.0, places=9)
+        self.assertAlmostEqual(criticas[1].utilizacion_pct, 100.0, places=9)
+        self.assertGreater(criticas[0].exceso_m3s, criticas[1].exceso_m3s)
 
     def test_comparacion_escenarios_y_exportacion(self) -> None:
         sim = SimuladorRed(self.grafo, velocidad_referencia_ms=1.0)
@@ -78,6 +106,7 @@ class TestReportesYComparacion(unittest.TestCase):
 
         reporte_comp = generar_reporte_comparativo([res_leve, res_fuerte])
         self.assertIn("Escenario de mayor exigencia: Tormenta Fuerte", reporte_comp)
+        self.assertIn("Rebose", reporte_comp)
 
         with tempfile.TemporaryDirectory() as tmp:
             ruta = exportar_reporte_archivo(reporte_comp, Path(tmp) / "reporte.txt")

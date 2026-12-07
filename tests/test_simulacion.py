@@ -2,10 +2,12 @@
 
 import unittest
 
+from config import ARCHIVO_DATASET_DEFECTO
 from estructuras.grafo import GrafoDirigido
 from modelos.escenario import EscenarioLluvia
 from modelos.nodo_red import NodoRed, TipoNodo
 from modelos.tuberia import Tuberia
+from servicios.cargador_datos import cargar_red_y_escenarios
 from servicios.simulador import (
     SimuladorRed,
     calcular_caudal_racional,
@@ -105,11 +107,16 @@ class TestSimuladorRed(unittest.TestCase):
         sim = SimuladorRed(grafo, velocidad_referencia_ms=1.0)
         sim.ejecutar(escenario)
 
-        # En paso 1 llegan ambos caudales a M1 y P3 entra en sobrecarga (>100%)
+        # En paso 1 llegan ambos caudales a M1 y P3 entra en sobrecarga. La
+        # utilización se mide con el caudal TRANSPORTADO (acotado a 100 %) y la
+        # sobrecarga con la DEMANDA instantánea.
         estado_p3_t1 = sim.obtener_estado(1).estados_tuberias["P3"]
         self.assertTrue(estado_p3_t1.en_sobrecarga)
-        self.assertGreater(estado_p3_t1.utilizacion_pct, 200.0)
+        self.assertLessEqual(estado_p3_t1.utilizacion_pct, 100.0)
+        self.assertAlmostEqual(estado_p3_t1.utilizacion_pct, 100.0, places=9)
         self.assertGreater(estado_p3_t1.exceso_m3s, 0.0)
+        self.assertAlmostEqual(estado_p3_t1.caudal_demanda_m3s, 0.278, places=3)
+        self.assertAlmostEqual(estado_p3_t1.caudal_m3s, 0.10, places=6)
         self.assertGreater(sim.obtener_estado(1).volumen_almacenado_nodos_m3["M1"], 0.0)
 
         # Cuando deja de llover, el agua almacenada se drena y todo llega al sumidero T1
@@ -153,6 +160,131 @@ class TestSimuladorRed(unittest.TestCase):
         q_p1 = h1[0].estados_tuberias["P1"].caudal_m3s
         q_p2 = h1[0].estados_tuberias["P2"].caudal_m3s
         self.assertAlmostEqual(q_p1 / q_p2, 3.0, places=6)
+
+    def test_utilizacion_acotada_y_demanda_estable_dataset_oficial(self) -> None:
+        """P0.1: O en [0, 100] y demanda/exceso de P43 estables en lluvia constante."""
+        if not ARCHIVO_DATASET_DEFECTO.exists():
+            self.skipTest("DataSetBicentenario.xlsx no está presente en el entorno.")
+
+        grafo, escenarios = cargar_red_y_escenarios(ARCHIVO_DATASET_DEFECTO)
+        extrema = next(e for e in escenarios if e.nombre == "Extreme rain")
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(extrema, duracion_min=60, intervalo_min=1)
+        self.assertEqual(len(historial), 60)
+
+        demandas_p43: list[float] = []
+        excesos_p43: list[float] = []
+        for estado in historial:
+            for est in estado.estados_tuberias.values():
+                self.assertGreaterEqual(est.utilizacion_pct, 0.0)
+                self.assertLessEqual(est.utilizacion_pct, 100.0)
+                self.assertLessEqual(est.caudal_m3s, est.capacidad_max_m3s + 1e-9)
+
+            p43 = estado.estados_tuberias["P43"]
+            self.assertAlmostEqual(p43.utilizacion_pct, 100.0, places=9)
+            self.assertTrue(p43.en_sobrecarga)
+            demandas_p43.append(p43.caudal_demanda_m3s)
+            excesos_p43.append(p43.exceso_m3s)
+
+        # La demanda instantánea y el exceso NO acumulan el backlog minuto a minuto.
+        self.assertLess(max(demandas_p43) - min(demandas_p43), 1e-9)
+        self.assertLess(max(excesos_p43) - min(excesos_p43), 1e-9)
+        self.assertAlmostEqual(demandas_p43[0], 10.11225, places=4)
+
+        ok_masa, error = sim.verificar_conservacion_masa()
+        self.assertTrue(ok_masa, f"Error de conservación de masa: {error}")
+        for estado in historial:
+            for volumen in estado.volumen_almacenado_nodos_m3.values():
+                self.assertLessEqual(volumen, sim.capacidad_almacenamiento_m3 + 1e-9)
+
+    def test_conservacion_masa_con_rebose_y_tope_de_pozo(self) -> None:
+        """P0.2: el pozo tiene tope, rebosa y la masa sigue cuadrando."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("M1", NodoRed(id="M1", tipo=TipoNodo.MANHOLE))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "M1", _tuberia("P1", "S1", "M1", 60.0, 0.05))
+        grafo.agregar_arista("P2", "M1", "T1", _tuberia("P2", "M1", "T1", 60.0, 0.01))
+
+        escenario = EscenarioLluvia(
+            id="E_REBOSE",
+            nombre="Rebose",
+            intensidades_mm_h=[100.0],
+            duracion_min=10,
+            intervalo_min=1,
+            es_constante=True,
+        )
+        tope = 0.5
+        sim = SimuladorRed(grafo, capacidad_almacenamiento_m3=tope)
+        historial = sim.ejecutar(escenario)
+
+        ok_masa, error = sim.verificar_conservacion_masa()
+        self.assertTrue(ok_masa, f"Error de conservación de masa con rebose: {error}")
+        self.assertGreater(historial.obtener_ultimo().volumen_rebosado_m3, 0.0)
+        for estado in historial:
+            for volumen in estado.volumen_almacenado_nodos_m3.values():
+                self.assertLessEqual(volumen, tope + 1e-9)
+
+    def test_perfil_variable_alineado_por_minuto_real(self) -> None:
+        """P0.3: con intervalo 5 el pico del minuto 25 se lee en el bloque correcto."""
+        perfil = [0.0] * 60
+        perfil[25] = 100.0
+
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "T1", _tuberia("P1", "S1", "T1", 60.0, 1.0))
+
+        escenario = EscenarioLluvia(
+            id="E_PICO",
+            nombre="Pico",
+            intensidades_mm_h=perfil,
+            duracion_min=60,
+            intervalo_min=5,
+        )
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(escenario)
+
+        self.assertEqual(len(historial), 12)
+        self.assertAlmostEqual(historial.obtener(0).intensidad_mm_h, 0.0)
+        self.assertAlmostEqual(historial.obtener(4).intensidad_mm_h, 0.0)
+        self.assertAlmostEqual(historial.obtener(5).intensidad_mm_h, 20.0)
+        self.assertAlmostEqual(historial.obtener(6).intensidad_mm_h, 0.0)
+        # Solo llovió 1 minuto a 100 mm/h: el volumen total debe ser el correcto.
+        self.assertAlmostEqual(
+            historial.obtener_ultimo().volumen_ingresado_acumulado_m3,
+            calcular_caudal_racional(1.0, 100.0, 1.0) * 60.0,
+            places=6,
+        )
+
+    def test_num_pasos_cubre_duracion_con_ultimo_paso_parcial(self) -> None:
+        """P0.3: 50 min con intervalo 15 => 4 pasos (0, 15, 30, 45) y 50 min reales."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "T1", _tuberia("P1", "S1", "T1", 60.0, 1.0))
+
+        escenario = EscenarioLluvia(
+            id="E_PASOS",
+            nombre="Pasos",
+            intensidades_mm_h=[50.0],
+            duracion_min=50,
+            intervalo_min=15,
+            es_constante=True,
+        )
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(escenario)
+
+        self.assertEqual(len(historial), 4)
+        self.assertEqual([historial.obtener(i).tiempo_min for i in range(4)], [0, 15, 30, 45])
+        esperado = calcular_caudal_racional(1.0, 50.0, 1.0) * 50 * 60.0
+        self.assertAlmostEqual(
+            historial.obtener_ultimo().volumen_ingresado_acumulado_m3,
+            esperado,
+            places=6,
+        )
+        ok_masa, error = sim.verificar_conservacion_masa()
+        self.assertTrue(ok_masa, f"Error de conservación de masa: {error}")
 
 
 if __name__ == "__main__":

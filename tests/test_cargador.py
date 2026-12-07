@@ -65,7 +65,9 @@ E2,Tormenta Pico,Perfil variable,4,1,20|50|80|30
 
             self.assertEqual(len(escenarios), 2)
             self.assertEqual(len(escenarios[0].intensidades_mm_h), 30)
+            self.assertTrue(escenarios[0].es_constante)
             self.assertEqual(escenarios[1].intensidades_mm_h, [20.0, 50.0, 80.0, 30.0])
+            self.assertFalse(escenarios[1].es_constante)
 
     def test_rechaza_tuberia_duplicada(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -138,6 +140,9 @@ P4;6;Q;120,5;0,4;0,01;0,013;0,03
         self.assertEqual(escenarios[0].intensidades_mm_h[0], 0.0)
         self.assertEqual(escenarios[-1].nombre, "Extreme rain")
         self.assertEqual(escenarios[-1].intensidades_mm_h[0], 100.0)
+        # Los escenarios del Excel son de intensidad constante y perfil minutal
+        self.assertTrue(all(e.es_constante for e in escenarios))
+        self.assertEqual(len(escenarios[-1].intensidades_mm_h), 60)
 
         # Simula escenario Moderate rain y verifica conservación de masa exacta
         sim = SimuladorRed(grafo)

@@ -365,10 +365,14 @@ def _construir_desde_tablas(
             if "|" in texto_perfil:
                 partes = [p for p in texto_perfil.split("|") if p.strip()]
                 intensidades = [_parsear_float(p, "intensidad", ctx, minimo=0.0) for p in partes]
+                es_constante = False
             else:
                 valor_constante = _parsear_float(texto_perfil, "intensidad", ctx, minimo=0.0)
-                num_pasos = max(1, duracion // intervalo)
-                intensidades = [valor_constante] * num_pasos
+                # El perfil se interpreta minuto a minuto: un valor por minuto
+                # de duración. Así el remuestreo temporal del simulador no
+                # depende del intervalo elegido en la GUI.
+                intensidades = [valor_constante] * max(1, duracion)
+                es_constante = True
 
             escenarios.append(
                 EscenarioLluvia(
@@ -378,6 +382,7 @@ def _construir_desde_tablas(
                     intensidades_mm_h=intensidades,
                     duracion_min=duracion,
                     intervalo_min=intervalo,
+                    es_constante=es_constante,
                 )
             )
 

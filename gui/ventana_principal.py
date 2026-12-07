@@ -20,18 +20,20 @@ from servicios.simulador import SimuladorRed
 
 
 class VentanaPrincipal(tk.Tk):
-    """Interfaz gráfica principal que integra grafo, simulación temporal, recorridos y reportes."""
-
+    
+    #Inicializacion de la interfaz grafica
     def __init__(self) -> None:
         super().__init__()
         self.title("Simulación Red de Alcantarillado — Ciudad Bicentenario")
         self.geometry("1260x780")
         self.minsize(1020, 660)
 
+        #Creacion de un controlador para gestionar como se ve la interfaz de la aplicacion, usando el tema "clam"
         estilo = ttk.Style(self)
         if "clam" in estilo.theme_names():
             estilo.theme_use("clam")
 
+        #Declaracion de variables internas de la ventana
         self._grafo: GrafoDirigido | None = None
         self._escenarios: list[EscenarioLluvia] = []
         self._simulador: SimuladorRed | None = None
@@ -42,22 +44,24 @@ class VentanaPrincipal(tk.Tk):
         self._masa_ok: bool | None = None
 
         self._construir_ui()
-        self._cargar_dataset_inicial()
 
     def _construir_ui(self) -> None:
-        # Barra superior: Carga de datos, escenario y parámetros (RF01, RF04, RF05)
+        #Barra superior: Carga de datos, escenario y parámetros (RF01, RF04, RF05)
         barra_top = ttk.Frame(self, padding=(10, 8))
         barra_top.pack(fill=tk.X)
 
+        #Botones para cargar archivos de entrada desde el explorador de archivos
         ttk.Button(barra_top, text="Cargar Excel (.xlsx)", command=self._dialogo_cargar_excel).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(barra_top, text="Cargar Carpeta CSV", command=self._dialogo_cargar_csv).pack(side=tk.LEFT, padx=(0, 12))
 
+        #Selector del escenario de lluvia (cuando cambia se recalcula la simulacion)
         ttk.Label(barra_top, text="Escenario:").pack(side=tk.LEFT)
         self._var_escenario = tk.StringVar()
         self._combo_escenario = ttk.Combobox(barra_top, textvariable=self._var_escenario, state="readonly", width=22)
         self._combo_escenario.pack(side=tk.LEFT, padx=(4, 10))
         self._combo_escenario.bind("<<ComboboxSelected>>", lambda _e: self._preparar_simulacion())
 
+        #Campos para ajustar la duracion total y el intervalo de tiempo en minutos
         ttk.Label(barra_top, text="Duración (min):").pack(side=tk.LEFT)
         self._var_duracion = tk.IntVar(value=45)
         ttk.Spinbox(barra_top, from_=5, to=240, textvariable=self._var_duracion, width=5).pack(side=tk.LEFT, padx=(4, 8))
@@ -66,27 +70,23 @@ class VentanaPrincipal(tk.Tk):
         self._var_intervalo = tk.IntVar(value=1)
         ttk.Spinbox(barra_top, from_=1, to=15, textvariable=self._var_intervalo, width=4).pack(side=tk.LEFT, padx=(4, 10))
 
+        #Selector de la regla de distribucion para bifurcaciones y boton para recalcular
         ttk.Label(barra_top, text="Distribución:").pack(side=tk.LEFT)
         self._var_regla = tk.StringVar(value="proporcional_capacidad")
-        ttk.Combobox(
-            barra_top,
-            textvariable=self._var_regla,
-            values=("proporcional_capacidad", "equitativa"),
-            state="readonly",
-            width=20,
-        ).pack(side=tk.LEFT, padx=(4, 10))
-
+        ttk.Combobox(barra_top, textvariable=self._var_regla, values=("proporcional_capacidad", "equitativa"), state="readonly", width=20, ).pack(side=tk.LEFT, padx=(4, 10))
         ttk.Button(barra_top, text="Recalcular", command=self._preparar_simulacion).pack(side=tk.LEFT)
 
-        # Barra de control temporal y recorridos BFS/DFS (RF09 + Criterio 2)
+        #Barra de control temporal y recorridos BFS/DFS (RF09 + Criterio 2)
         barra_ctrl = ttk.Frame(self, padding=(10, 4))
         barra_ctrl.pack(fill=tk.X)
 
+        #Botones para reproducir, pausar y reiniciar la simulacion
         self._btn_play = ttk.Button(barra_ctrl, text="▶ Iniciar / Reanudar", command=self._iniciar_o_reanudar)
         self._btn_play.pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(barra_ctrl, text="⏸ Pausar", command=self._pausar).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(barra_ctrl, text="↺ Reiniciar", command=self._reiniciar).pack(side=tk.LEFT, padx=(0, 10))
 
+        #Selector de velocidad de animacion en milisegundos entre cada paso
         ttk.Label(barra_ctrl, text="Velocidad:").pack(side=tk.LEFT)
         self._var_velocidad_ms = tk.IntVar(value=350)
         ttk.Combobox(
@@ -97,6 +97,7 @@ class VentanaPrincipal(tk.Tk):
             width=6,
         ).pack(side=tk.LEFT, padx=(4, 10))
 
+        #Etiqueta del reloj y barra deslizante para moverse entre minutos de la simulacion
         self._lbl_reloj = ttk.Label(barra_ctrl, text="t = 0 min", font=("Segoe UI", 10, "bold"), width=12)
         self._lbl_reloj.pack(side=tk.LEFT, padx=(0, 6))
 
@@ -109,7 +110,7 @@ class VentanaPrincipal(tk.Tk):
         )
         self._slider_tiempo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 12))
 
-        # Herramienta rápida de recorridos (BFS / DFS / Ruta a PTAR)
+        #Herramienta rapida de recorridos (BFS / DFS / Ruta a PTAR)
         ttk.Label(barra_ctrl, text="Nodo:").pack(side=tk.LEFT)
         self._var_nodo_recorrido = tk.StringVar()
         self._combo_nodo = ttk.Combobox(barra_ctrl, textvariable=self._var_nodo_recorrido, state="readonly", width=6)
@@ -119,36 +120,33 @@ class VentanaPrincipal(tk.Tk):
         ttk.Button(barra_ctrl, text="Ruta PTAR", command=lambda: self._ejecutar_recorrido("ruta")).pack(side=tk.LEFT, padx=2)
         ttk.Button(barra_ctrl, text="Limpiar", command=lambda: self.lienzo.resaltar_nodos([])).pack(side=tk.LEFT, padx=2)
 
-        # Pestañas principales
+        #Creacion del contenedor de pestañas, en donde va a ir el mapa del sistema de alcantarillado, y el panel de tuberias criticas
         self._notebook = ttk.Notebook(self)
         self._notebook.pack(fill=tk.BOTH, expand=True, padx=8, pady=(4, 8))
 
         tab_sim = ttk.Frame(self._notebook)
         self._notebook.add(tab_sim, text="Simulación de la Red")
 
+        #se divide el frame tab_sim en dos partes, para mostrar el mapa de la red y el panel de tuberias criticas
         panel_dividido = ttk.PanedWindow(tab_sim, orient=tk.HORIZONTAL)
         panel_dividido.pack(fill=tk.BOTH, expand=True)
 
+        #creacion de los dos paneles principales de la pestaña de simulacion, donde se va a mostrar el mapa de la red y el panel de tuberias criticas
         self.lienzo = LienzoGrafo(panel_dividido, on_seleccionar_tuberia=self._seleccionar_tuberia)
         self.panel_criticas = PanelCriticas(panel_dividido, on_seleccionar_tuberia=self._seleccionar_tuberia)
 
         panel_dividido.add(self.lienzo, weight=3)
         panel_dividido.add(self.panel_criticas, weight=1)
 
+        #se agrega el panel de reportes al notebook
         self.panel_comparacion = PanelComparacion(self._notebook, on_comparar_todos=self._comparar_todos_los_escenarios)
         self._notebook.add(self.panel_comparacion, text="Comparación y Reportes")
 
-        # Barra de estado inferior
+        #Creacion de la barra de estado inferior
         self._lbl_status = ttk.Label(self, text="Listo.", relief=tk.SUNKEN, anchor=tk.W, padding=(8, 2))
         self._lbl_status.pack(fill=tk.X, side=tk.BOTTOM)
 
-    def _cargar_dataset_inicial(self) -> None:
-        demo_csv = DATA_DIR / "demo_bicentenario"
-        if ARCHIVO_DATASET_DEFECTO.exists():
-            self._cargar_desde_ruta(ARCHIVO_DATASET_DEFECTO)
-        elif demo_csv.exists():
-            self._cargar_desde_ruta(demo_csv)
-
+    #Abre una ventana del explorador para seleccionar un archivo Excel (.xlsx) y cargarlo
     def _dialogo_cargar_excel(self) -> None:
         ruta = filedialog.askopenfilename(
             title="Seleccionar archivo Excel de la red",
@@ -157,12 +155,15 @@ class VentanaPrincipal(tk.Tk):
         if ruta:
             self._cargar_desde_ruta(Path(ruta))
 
+    #Abre una ventana del explorador para seleccionar una carpeta con archivos CSV y cargarlos
     def _dialogo_cargar_csv(self) -> None:
         ruta = filedialog.askdirectory(title="Seleccionar carpeta con archivos CSV")
         if ruta:
             self._cargar_desde_ruta(Path(ruta))
 
+    #Es la funcion encargada de leer un archivo excel, validar que no tenga errores y actualizar la interfaz
     def _cargar_desde_ruta(self, ruta: Path) -> None:
+        #Si habia una simulacion ejecutandose, la pausa antes de seguir con el resto del metodo
         self._pausar()
         try:
             grafo, escenarios = cargar_red_y_escenarios(ruta)
@@ -170,16 +171,21 @@ class VentanaPrincipal(tk.Tk):
             messagebox.showerror("Error al cargar datos", str(exc))
             return
 
+        #Si la lectura es exitosa, se guarda el grafo en self.grafo 
         self._grafo = grafo
         self._escenarios = escenarios
         self._tuberia_seleccionada = None
+        #Se llama a la funcion cargar_grafo para que el panel izquierdo dibuje los nodos y las tuberias
         self.lienzo.cargar_grafo(grafo)
 
+
+        #Ordena los IDs de los nodos alfabeticamente y llena el combobox de recorridos
         nodos_ordenados = sorted(grafo.obtener_todos_los_nodos())
         self._combo_nodo["values"] = nodos_ordenados
         if nodos_ordenados:
             self._var_nodo_recorrido.set(nodos_ordenados[0])
 
+        #Es un ciclo for que recorre la lista de escenarios y agrega cada uno al combobox
         nombres = [f"{e.id} - {e.nombre}" for e in escenarios]
         self._combo_escenario["values"] = nombres
         if escenarios:
@@ -188,112 +194,153 @@ class VentanaPrincipal(tk.Tk):
             self._var_intervalo.set(escenarios[0].intervalo_min)
             self._preparar_simulacion()
 
+        #Actualiza la barra inferior de estado con la informacion del dataset cargado
         self._lbl_status.configure(
             text=f"Dataset cargado desde '{ruta.name}': {grafo.cantidad_nodos()} nodos, "
             f"{grafo.cantidad_aristas()} tuberías, {len(escenarios)} escenarios."
         )
 
+    #Es la funcion encargada de obtener el escenario actual, dado el indice del combobox
     def _escenario_actual(self) -> EscenarioLluvia | None:
         idx = self._combo_escenario.current()
         if 0 <= idx < len(self._escenarios):
             return self._escenarios[idx]
         return None
 
+    #Esta funcion calcula toda la simulacion de golpe en segundo plano, cada vez que se escoge un escenario o se presiona recalcular
     def _preparar_simulacion(self) -> None:
+        #Si habia una simulacion en ejecucion, la detiene
         self._pausar()
+        #Obtiene el escenario de lluvia actual
         escenario = self._escenario_actual()
+        #Si no hay un grafo o escenario, retorna
         if self._grafo is None or escenario is None:
             return
 
         try:
+            #Obtiene la duracion e intervalo de lluvia
             duracion = int(self._var_duracion.get())
             intervalo = int(self._var_intervalo.get())
+            #Crea un objeto simulador nuevo, pasandole el grafo actual, la velocidad de referencia 
             sim = SimuladorRed(
                 self._grafo,
                 velocidad_referencia_ms=VELOCIDAD_REFERENCIA_M_S,
                 regla_distribucion=self._var_regla.get(),
             )
+            #Ejecuta la simulacion completa, desde el minuto 0 hasta la duracion, avanzando de intervalo en intervalo
             sim.ejecutar(escenario, duracion_min=duracion, intervalo_min=intervalo)
+            #Verifica que durante la simulacion no se haya perdido ni creado agua
             ok_masa, _ = sim.verificar_conservacion_masa()
         except ValueError as exc:
             messagebox.showerror("Parámetros inválidos", str(exc))
             return
 
+        #Se actualizan las variables si la simulacion salio bien
         self._simulador = sim
         self._masa_ok = ok_masa
         self._paso_actual = 0
 
+        #Ajusta la barra deslizante al minuto 0 
         max_idx = max(0, len(sim.historial) - 1)
         self._slider_tiempo.configure(from_=0, to=max_idx)
         self._mostrar_paso(0)
 
+    #Esta funcion se encarga de mostrar un minuto en concreto de la simulacion
     def _mostrar_paso(self, indice: int) -> None:
+        #Primero verifica que exista una simulacion o si el historial de estados tiene algo guardado
         if self._simulador is None or self._simulador.historial.esta_vacia():
             return
+        
         max_idx = len(self._simulador.historial) - 1
+        #Sirve para evitar que el numero del indice sea mayor o menor al numero de pasos de la simulacion
         indice = max(0, min(indice, max_idx))
+        #Guarda en memoria en que minuto o paso me encuentro exactamente
         self._paso_actual = indice
 
+        #Obtiene los datos de la simulacion en ese minuto
         estado = self._simulador.obtener_estado(indice)
         escenario = self._escenario_actual()
         nombre = escenario.nombre if escenario is not None else ""
 
+        #Actualiza la etiqueta de tiempo, la barra deslizante, el lienzo y el panel de tuberias criticas
         self._lbl_reloj.configure(text=f"t = {estado.tiempo_min} min")
         self._slider_tiempo.set(indice)
         self.lienzo.actualizar_estado(estado)
         self.panel_criticas.actualizar_instante(estado, nombre, self._masa_ok)
 
+        #En caso de que haya una tuberia seleccionada, se actualiza para mostrar sus datos
         if self._tuberia_seleccionada is not None and self._grafo is not None:
             tub = self._grafo.obtener_arista(self._tuberia_seleccionada)
             self.panel_criticas.mostrar_tuberia(tub, estado)
 
     def _iniciar_o_reanudar(self) -> None:
+        #Si no hay simulacion calculada, intenta calcularla
         if self._simulador is None:
             self._preparar_simulacion()
+        #No hace nada en caso de que no haya un archivo cargado o si ya hay una simulacion corriendo
         if self._simulador is None or self._en_reproduccion:
             return
+        #Es como darle play a un video de youtube que ya finalizo, reinicia la simulacion
         if self._paso_actual >= len(self._simulador.historial) - 1:
             self._paso_actual = 0
+        #Da inicio a la simulacion
         self._en_reproduccion = True
         self._programar_siguiente_paso()
 
     def _programar_siguiente_paso(self) -> None:
+        #Verifica si la simulacion esta pausada o si no hay simulacion
         if not self._en_reproduccion or self._simulador is None:
             return
+        #Llama a la funcion mostrar_paso para calcular la simulacion en ese minuto
         self._mostrar_paso(self._paso_actual)
+        #Si no se ha llegado al final de la simulacion, avanza al siguiente minuto y se vuelve a llamar asi misma despues de cierto tiempo
         if self._paso_actual < len(self._simulador.historial) - 1:
             self._paso_actual += 1
             delay = max(50, int(self._var_velocidad_ms.get()))
             self._after_id = self.after(delay, self._programar_siguiente_paso)
+        #Si se llego al final de la simulacion, se detiene
         else:
             self._en_reproduccion = False
             self._after_id = None
 
+
     def _pausar(self) -> None:
         self._en_reproduccion = False
+        #Revisa si hay un paso de la simulacion corriendo 
         if self._after_id is not None:
+            #Si es asi, cancela la simulacion
             self.after_cancel(self._after_id)
             self._after_id = None
 
+    #Pausa la simulacion y devuelve la vista al minuto 0
     def _reiniciar(self) -> None:
         self._pausar()
         self._mostrar_paso(0)
 
+    #Esta funcion se ejecuta automaticamente cada vez que se arrastra la barra deslizante
     def _on_mover_slider(self, valor: str) -> None:
+        #Si la simulacion esta en play, ignora el movimiento del slider, para evitar conflictos
         if self._en_reproduccion or self._simulador is None:
             return
+        #Convierte el valor que obtuvo del slider en un numero entero que representa el minuto en que esta la simulacion
         idx = int(round(float(valor)))
+        #Si el minuto no es el mismo en el que esta actualmente, muestra el minuto correspondiente
         if idx != self._paso_actual:
             self._mostrar_paso(idx)
 
+    
+    #Se ejecuta cuando el usuario hace clic en una tuberia del grafo o de la tabla de tuberias criticas
     def _seleccionar_tuberia(self, tuberia_id: str) -> None:
         self._tuberia_seleccionada = tuberia_id
+        #Resalta la tuberia en el mapa
         self.lienzo.seleccionar_tuberia(tuberia_id)
+        #Si hay un grafo cargado, busca la tuberia y su estado en el minuto actual para mostrarlos en el panel derecho
         if self._grafo is not None:
             tub = self._grafo.obtener_arista(tuberia_id)
             estado = self._simulador.obtener_estado(self._paso_actual) if self._simulador else None
             self.panel_criticas.mostrar_tuberia(tub, estado)
 
+    #Ejecuta BFS, DFS o reconstruccion de ruta hasta la PTAR desde el nodo seleccionado en el combobox
     def _ejecutar_recorrido(self, tipo: str) -> None:
         if self._grafo is None:
             return
@@ -301,14 +348,17 @@ class VentanaPrincipal(tk.Tk):
         if not inicio:
             return
 
+        #Recorrido en amplitud (BFS) y resalta los nodos visitados en el grafo
         if tipo == "bfs":
             orden = bfs(self._grafo, inicio)
             self.lienzo.resaltar_nodos(orden)
             self._lbl_status.configure(text=f"BFS desde '{inicio}' ({len(orden)} nodos): {' → '.join(orden)}")
+        #Recorrido en profundidad (DFS) y resalta los nodos visitados en el grafo
         elif tipo == "dfs":
             orden = dfs(self._grafo, inicio)
             self.lienzo.resaltar_nodos(orden)
             self._lbl_status.configure(text=f"DFS desde '{inicio}' ({len(orden)} nodos): {' → '.join(orden)}")
+        #Busca los nodos sumidero (PTAR) y traza el camino dirigido desde el nodo inicial
         elif tipo == "ruta":
             sinks = [
                 nid for nid in self._grafo.obtener_todos_los_nodos()
@@ -324,10 +374,12 @@ class VentanaPrincipal(tk.Tk):
             else:
                 self._lbl_status.configure(text=f"No existe ruta dirigida desde '{inicio}' hasta '{sinks[0]}'.")
 
+    #Ejecuta la simulacion para todos los escenarios cargados y devuelve sus resumenes para compararlos
     def _comparar_todos_los_escenarios(self) -> list[ResumenEscenario]:
         if self._grafo is None or not self._escenarios:
             return []
         resumenes: list[ResumenEscenario] = []
+        #Recorre cada escenario, lo simula y guarda el analisis completo de sus resultados
         for esc in self._escenarios:
             sim = SimuladorRed(
                 self._grafo,
@@ -340,6 +392,6 @@ class VentanaPrincipal(tk.Tk):
 
 
 def iniciar_aplicacion() -> None:
-    """Crea y lanza la ventana principal."""
+    """Crea y lanza la ventana principal"""
     app = VentanaPrincipal()
     app.mainloop()

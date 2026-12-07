@@ -155,12 +155,15 @@ class LienzoGrafo(ttk.Frame):
             sx2, sy2 = x2 - ux * (self.RADIO_NODO + 2), y2 - uy * (self.RADIO_NODO + 2)
 
             util = 0.0
+            sobrecarga = False
             if self._estado_actual is not None and tuberia.id in self._estado_actual.estados_tuberias:
-                util = self._estado_actual.estados_tuberias[tuberia.id].utilizacion_pct
-            color, _ = obtener_color_y_estado(util)
+                estado_t = self._estado_actual.estados_tuberias[tuberia.id]
+                util = estado_t.utilizacion_pct
+                sobrecarga = estado_t.en_sobrecarga
+            color, _ = obtener_color_y_estado(util, sobrecarga)
 
             es_seleccionada = tuberia.id == self._tuberia_seleccionada
-            grosor = 5 if es_seleccionada else (4 if util > 100.0 else 2.5)
+            grosor = 5 if es_seleccionada else (4 if sobrecarga else 2.5)
             tag_arista = f"pipe:{tuberia.id}"
 
             if es_seleccionada:

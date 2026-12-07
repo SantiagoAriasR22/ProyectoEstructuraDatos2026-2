@@ -16,6 +16,13 @@ DURACION_DEFECTO_MIN = 60
 INTERVALO_DEFECTO_MIN = 1
 VELOCIDAD_REFERENCIA_M_S = 1.0  # Supuesto inicial; ajustar según datos del docente
 
+# Capacidad máxima de almacenamiento temporal por pozo de inspección (m³).
+# Simplificación académica del modelo: un pozo real no almacena decenas de
+# metros cúbicos. Este tope evita que los nodos actúen como embalses infinitos;
+# el volumen que no cabe se registra como "volumen rebosado" y se contabiliza
+# en la conservación de masa (ver servicios/simulador.py).
+CAPACIDAD_ALMACENAMIENTO_POZO_M3 = 50.0
+
 # Escala oficial de colores según porcentaje de utilización O_i(t)
 # Cada tupla: (limite_superior_inclusivo, nombre_estado, color_hex)
 ESCALA_COLORES = [
@@ -45,8 +52,20 @@ COORDENADAS_ANEXO2: dict[str, tuple[float, float]] = {
 }
 
 
-def obtener_color_y_estado(porcentaje_utilizacion: float) -> tuple[str, str]:
-    """Devuelve (color_hex, descripcion_estado) para un porcentaje de utilización."""
+def obtener_color_y_estado(
+    porcentaje_utilizacion: float,
+    en_sobrecarga: bool = False,
+) -> tuple[str, str]:
+    """Devuelve (color_hex, descripcion_estado) para una utilización.
+
+    La escala de cinco niveles de la guía se mantiene intacta. Como la
+    utilización transportada ahora está acotada a 100 %, el estado "Capacidad
+    excedida" (rojo oscuro) se decide con la bandera ``en_sobrecarga``, que
+    refleja si la demanda instantánea superó Qmax. Se conserva también el
+    comportamiento histórico para porcentajes > 100.
+    """
+    if en_sobrecarga or porcentaje_utilizacion > 100.0:
+        return COLOR_CAPACIDAD_EXCEDIDA, ESTADO_CAPACIDAD_EXCEDIDA
     for limite, estado, color in ESCALA_COLORES:
         if porcentaje_utilizacion <= limite:
             return color, estado

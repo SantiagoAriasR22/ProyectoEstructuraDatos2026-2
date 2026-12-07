@@ -44,22 +44,24 @@ class PanelComparacion(ttk.Frame):
         ).pack(side=tk.LEFT)
 
         # Tabla comparativa
-        columnas = ("escenario", "uso_max", "critica", "sobrecargadas", "q_ptar", "vol_ptar")
+        columnas = ("escenario", "uso_max", "critica", "sobrecargadas", "q_ptar", "vol_ptar", "rebose")
         self.tabla = ttk.Treeview(self, columns=columnas, show="headings", height=6)
         self.tabla.heading("escenario", text="Escenario")
         self.tabla.heading("uso_max", text="Uso Máx (%)")
         self.tabla.heading("critica", text="Tubería Crítica")
-        self.tabla.heading("sobrecargadas", text="Sobrecargadas (>100%)")
+        self.tabla.heading("sobrecargadas", text="Sobrecargadas (demanda > Qmax)")
         self.tabla.heading("q_ptar", text="Q Pico PTAR (m³/s)")
         self.tabla.heading("vol_ptar", text="Vol. PTAR (m³)")
+        self.tabla.heading("rebose", text="Rebosado (m³)")
 
         for col, ancho in [
-            ("escenario", 180),
-            ("uso_max", 100),
-            ("critica", 110),
-            ("sobrecargadas", 145),
-            ("q_ptar", 135),
-            ("vol_ptar", 125),
+            ("escenario", 170),
+            ("uso_max", 95),
+            ("critica", 105),
+            ("sobrecargadas", 135),
+            ("q_ptar", 125),
+            ("vol_ptar", 115),
+            ("rebose", 115),
         ]:
             self.tabla.column(col, width=ancho, anchor=tk.CENTER if col != "escenario" else tk.W)
 
@@ -97,6 +99,7 @@ class PanelComparacion(ttk.Frame):
                     r.cantidad_tuberias_sobrecargadas,
                     f"{r.caudal_pico_ptar_m3s:.4f}",
                     f"{r.volumen_descargado_ptar_m3:.2f}",
+                    f"{r.volumen_rebosado_m3:.2f}",
                 ),
             )
 
