@@ -1,5 +1,0 @@
-id,nombre,descripcion,duracion_min,intervalo_min,intensidad_mm_h
-E1,Lluvia Leve,Precipitación constante de baja intensidad,40,1,18.0
-E2,Lluvia Moderada,Evento urbano moderado con pico intermedio,45,1,20|25|35|45|55|60|60|55|45|35|25|20|15|10|5|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0
-E3,Tormenta Extrema,Aguacero intenso que genera sobrecargas en colectores,50,1,40|60|85|105|120|120|110|95|80|65|50|35|20|10|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0
-
