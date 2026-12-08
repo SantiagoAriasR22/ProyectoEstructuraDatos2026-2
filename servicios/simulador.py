@@ -1,28 +1,34 @@
 """Motor de simulación temporal del flujo en la red (RF04–RF06, RF09–RF10).
 
-Supuestos del modelo (actualizados tras la auditoría P0):
+Supuestos del modelo (actualizados tras la auditoría P0 y el modelo de 3
+recipientes):
 - La lluvia se calcula con el método racional Q = 0.00278 * C * I * A y se
   inyecta en los nodos fuente.
 - Cada tubería tiene una Cola propia con longitud = pasos de tránsito
   (t_i = L_i / V_i), de modo que el agua nunca llega instantáneamente.
-- En cada nodo se separan dos conceptos:
-    * demanda instantánea: lluvia + llegadas de aguas arriba en este intervalo;
-    * volumen embalsado: excedente de intervalos anteriores que no pudo
-      transportarse.
-  El embalsado NO se convierte en caudal instantáneo: solo se drena cuando
-  queda capacidad remanente en las tuberías de salida.
-- El excedente que supera la capacidad finita del pozo se registra como
-  "volumen rebosado" (se pierde del sistema controladamente y se contabiliza
-  en la conservación de masa).
+- En cada nodo se manejan tres recipientes:
+    1. pozo de inspección / alcantarilla fuente (volumen útil finito);
+    2. empozado retornable en la calle (charco que puede volver a la red);
+    3. rebose externo (inundación que corre calle abajo y no retorna).
+- La demanda instantánea (lluvia + llegadas) NO incluye el volumen embalsado;
+  el pozo y el charco solo se drenan cuando sobra capacidad en las tuberías.
 - ``O_i(t)`` se calcula con el caudal realmente transportado, por lo que queda
-  siempre en [0, 100]. La sobrecarga se evalúa con la demanda instantánea.
+  siempre en [0, 100]. La sobrecarga se evalúa con la demanda reportada.
 """
 
 from __future__ import annotations
 
 import math
 
-from config import CAPACIDAD_ALMACENAMIENTO_POZO_M3, VELOCIDAD_REFERENCIA_M_S
+from config import (
+    CAPACIDAD_ALMACENAMIENTO_POZO_M3,
+    CAPACIDAD_EMPOZADO_FUENTE_M3,
+    CAPACIDAD_EMPOZADO_INSPECCION_M3,
+    CAPACIDAD_POZO_FUENTE_M3,
+    CAPACIDAD_POZO_INSPECCION_M3,
+    FRACCION_REBOSE_RETORNABLE,
+    VELOCIDAD_REFERENCIA_M_S,
+)
 from estructuras.cola import Cola
 from estructuras.grafo import GrafoDirigido
 from estructuras.lista_enlazada import ListaEnlazada
@@ -128,8 +134,27 @@ class SimuladorRed:
         self.grafo = grafo
         self.velocidad_referencia_ms = velocidad_referencia_ms
         self.regla_distribucion = regla_distribucion
+        # Compatibilidad: si se pasa ``capacidad_almacenamiento_m3`` se usa para
+        # todos los nodos y se desactiva el empozado retornable (modelo previo).
+        self._capacidad_pozo_override = capacidad_almacenamiento_m3
         self.capacidad_almacenamiento_m3 = capacidad
         self.historial: ListaEnlazada[EstadoInstante] = ListaEnlazada()
+
+    def _capacidad_pozo(self, nodo: NodoRed) -> float:
+        """Volumen útil del pozo (recipiente 1) según el tipo de nodo."""
+        if self._capacidad_pozo_override is not None:
+            return self.capacidad_almacenamiento_m3
+        if nodo.tipo == TipoNodo.SOURCE:
+            return CAPACIDAD_POZO_FUENTE_M3
+        return CAPACIDAD_POZO_INSPECCION_M3
+
+    def _capacidad_empozado(self, nodo: NodoRed) -> float:
+        """Tope del charco retornable en calle (recipiente 2)."""
+        if self._capacidad_pozo_override is not None:
+            return 0.0
+        if nodo.tipo == TipoNodo.SOURCE:
+            return CAPACIDAD_EMPOZADO_FUENTE_M3
+        return CAPACIDAD_EMPOZADO_INSPECCION_M3
 
     def _inicializar_colas_transito(
         self,
@@ -249,9 +274,13 @@ class SimuladorRed:
         colas_transito, vol_en_tuberia = self._inicializar_colas_transito(intervalo)
 
         nodos_ids = self.grafo.obtener_todos_los_nodos()
-        almacenado_nodos: TablaHash[str, float] = TablaHash()
+        # Recipiente 1: pozo (alcantarilla fuente o cámara de inspección).
+        almacenado_pozos: TablaHash[str, float] = TablaHash()
+        # Recipiente 2: agua empozada en la calle que puede retornar a la red.
+        empozado_calle: TablaHash[str, float] = TablaHash()
         for nid in nodos_ids:
-            almacenado_nodos.insertar(nid, 0.0)
+            almacenado_pozos.insertar(nid, 0.0)
+            empozado_calle.insertar(nid, 0.0)
 
         vol_ingresado_acum = 0.0
         vol_descargado_acum = 0.0
@@ -297,10 +326,9 @@ class SimuladorRed:
                 acum_dest = llegadas_por_nodo.obtener(tuberia.destino) or 0.0
                 llegadas_por_nodo.insertar(tuberia.destino, acum_dest + vol_saliente)
 
-            # Fase 2: Balance en cada nodo y despacho
+            # Fase 2: Balance en cada nodo y despacho (modelo de 3 recipientes)
             estados_tuberias: dict[str, EstadoTuberia] = {}
             vol_descarga_paso = 0.0
-            cap_pozo = self.capacidad_almacenamiento_m3
 
             for nid in nodos_ids:
                 nodo: NodoRed = self.grafo.obtener_nodo(nid)
@@ -310,7 +338,8 @@ class SimuladorRed:
                     vol_lluvia = q_lluvia * dt_seg
                     vol_ingresado_acum += vol_lluvia
 
-                vol_previo = almacenado_nodos.obtener(nid) or 0.0
+                vol_previo_pozo = almacenado_pozos.obtener(nid) or 0.0
+                vol_previo_calle = empozado_calle.obtener(nid) or 0.0
                 vol_llegado = llegadas_por_nodo.obtener(nid) or 0.0
                 # Demanda instantánea: NO incluye el backlog embalsado.
                 vol_entrante = vol_llegado + vol_lluvia
@@ -318,19 +347,37 @@ class SimuladorRed:
                 salientes: list[Tuberia] = self.grafo.obtener_aristas_salientes(nid)
 
                 if nodo.tipo == TipoNodo.SINK:
-                    # La PTAR recibe todo lo que llega y el volumen almacenado.
-                    vol_descarga_paso += vol_previo + vol_entrante
-                    vol_descargado_acum += vol_previo + vol_entrante
-                    almacenado_nodos.insertar(nid, 0.0)
+                    # La PTAR recibe todo lo que llega, el pozo y el empozado.
+                    total_sink = vol_previo_pozo + vol_previo_calle + vol_entrante
+                    vol_descarga_paso += total_sink
+                    vol_descargado_acum += total_sink
+                    almacenado_pozos.insertar(nid, 0.0)
+                    empozado_calle.insertar(nid, 0.0)
                     continue
 
+                cap_pozo = self._capacidad_pozo(nodo)
+                cap_calle = self._capacidad_empozado(nodo)
+
                 if not salientes:
-                    # Nodo sin salida que no es sumidero: almacena hasta su tope;
-                    # lo que no cabe rebosa.
-                    total = vol_previo + vol_entrante
-                    nuevo = min(total, cap_pozo)
-                    vol_rebosado_acum += total - nuevo
-                    almacenado_nodos.insertar(nid, nuevo)
+                    # Nodo sin salida que no es sumidero: llena pozo, luego
+                    # empozado retornable y el resto es rebose externo.
+                    total_pozo = vol_previo_pozo + vol_entrante
+                    pozo_nuevo = min(total_pozo, cap_pozo)
+                    sobrante_pozo = total_pozo - pozo_nuevo
+
+                    intento_calle = sobrante_pozo * FRACCION_REBOSE_RETORNABLE
+                    calle_con_intento = vol_previo_calle + intento_calle
+                    calle_nueva = min(calle_con_intento, cap_calle)
+                    rebose = (sobrante_pozo - intento_calle) + (calle_con_intento - calle_nueva)
+
+                    if pozo_nuevo < cap_pozo and calle_nueva > 0.0:
+                        transferencia = min(cap_pozo - pozo_nuevo, calle_nueva)
+                        pozo_nuevo += transferencia
+                        calle_nueva -= transferencia
+
+                    vol_rebosado_acum += rebose
+                    almacenado_pozos.insertar(nid, pozo_nuevo)
+                    empozado_calle.insertar(nid, calle_nueva)
                     continue
 
                 demandas = self._distribuir_volumen(vol_entrante, salientes)
@@ -339,33 +386,57 @@ class SimuladorRed:
                     min(vol_dem, cap_vol) for vol_dem, cap_vol in zip(demandas, capacidades_vol)
                 ]
                 capacidad_remanente = [
-                    max(0.0, cap_vol - transportado) for cap_vol, transportado in zip(capacidades_vol, transportado_demanda)
+                    max(0.0, cap_vol - transportado)
+                    for cap_vol, transportado in zip(capacidades_vol, transportado_demanda)
                 ]
 
-                # El agua embalsada solo drena si sobra capacidad tras atender
-                # la demanda instantánea.
-                vol_drenar_total = min(vol_previo, sum(capacidad_remanente))
+                # 1) Drenar primero el pozo con la capacidad remanente.
                 suma_remanente = sum(capacidad_remanente)
-                if suma_remanente > 0.0 and vol_drenar_total > 0.0:
-                    drenajes = [
-                        vol_drenar_total * (remanente / suma_remanente) for remanente in capacidad_remanente
+                drenado_pozo_total = min(vol_previo_pozo, suma_remanente)
+                if suma_remanente > 0.0 and drenado_pozo_total > 0.0:
+                    drenado_pozo = [
+                        drenado_pozo_total * (remanente / suma_remanente)
+                        for remanente in capacidad_remanente
                     ]
                 else:
-                    drenajes = [0.0 for _ in salientes]
-                    vol_drenar_total = 0.0
+                    drenado_pozo = [0.0 for _ in salientes]
+                    drenado_pozo_total = 0.0
+
+                # 2) Si aún sobra capacidad, retornar agua desde el empozado.
+                remanente_calle = [
+                    max(0.0, remanente - drenado)
+                    for remanente, drenado in zip(capacidad_remanente, drenado_pozo)
+                ]
+                suma_calle = sum(remanente_calle)
+                drenado_calle_total = min(vol_previo_calle, suma_calle)
+                if suma_calle > 0.0 and drenado_calle_total > 0.0:
+                    drenado_calle = [
+                        drenado_calle_total * (remanente / suma_calle)
+                        for remanente in remanente_calle
+                    ]
+                else:
+                    drenado_calle = [0.0 for _ in salientes]
+                    drenado_calle_total = 0.0
 
                 deficit_total = 0.0
-                for tuberia, vol_dem, cap_vol, transportado, drenaje in zip(
+                for tuberia, vol_dem, cap_vol, transportado, dren_pozo, dren_calle in zip(
                     salientes,
                     demandas,
                     capacidades_vol,
                     transportado_demanda,
-                    drenajes,
+                    drenado_pozo,
+                    drenado_calle,
                 ):
-                    vol_entra = transportado + drenaje
+                    vol_entra = transportado + dren_pozo + dren_calle
                     q_transportado = min(vol_entra / dt_seg, tuberia.capacidad_max_m3s)
-                    q_demanda = vol_dem / dt_seg
-                    utilizacion = min(100.0, calcular_porcentaje_utilizacion(q_transportado, tuberia.capacidad_max_m3s))
+                    q_entrante = vol_dem / dt_seg
+                    # El caudal demandado nunca es menor que el transportado:
+                    # al vaciar el pozo sin lluvia, Q_dem = Q_trans (no 0.0).
+                    q_demanda = max(q_entrante, q_transportado)
+                    utilizacion = min(
+                        100.0,
+                        calcular_porcentaje_utilizacion(q_transportado, tuberia.capacidad_max_m3s),
+                    )
                     exceso = max(0.0, q_demanda - tuberia.capacidad_max_m3s)
                     deficit_total += max(0.0, vol_dem - transportado)
 
@@ -388,20 +459,41 @@ class SimuladorRed:
                         ),
                     )
 
-                # Balance del pozo: lo que no se transportó se embalsa, con tope.
-                volumen_nuevo = vol_previo - vol_drenar_total + deficit_total
-                if volumen_nuevo < 0.0:
-                    volumen_nuevo = 0.0
-                rebose = max(0.0, volumen_nuevo - cap_pozo)
-                if rebose > 0.0:
-                    volumen_nuevo = cap_pozo
+                # 3) Exceso: primero al pozo, luego al empozado retornable y
+                #    el resto a rebose externo (no retorna).
+                pozo_tras_drenaje = vol_previo_pozo - drenado_pozo_total
+                espacio_pozo = max(0.0, cap_pozo - pozo_tras_drenaje)
+                ingresa_pozo = min(deficit_total, espacio_pozo)
+                sobrante_pozo = deficit_total - ingresa_pozo
+                pozo_nuevo = pozo_tras_drenaje + ingresa_pozo
+
+                calle_tras_drenaje = vol_previo_calle - drenado_calle_total
+                intento_calle = sobrante_pozo * FRACCION_REBOSE_RETORNABLE
+                espacio_calle = max(0.0, cap_calle - calle_tras_drenaje)
+                ingresa_calle = min(intento_calle, espacio_calle)
+                calle_nueva = calle_tras_drenaje + ingresa_calle
+                rebose = (sobrante_pozo - intento_calle) + (intento_calle - ingresa_calle)
+
+                # 4) Recarga pasiva del pozo desde el charco cuando se desocupa.
+                if pozo_nuevo < cap_pozo and calle_nueva > 0.0:
+                    transferencia = min(cap_pozo - pozo_nuevo, calle_nueva)
+                    pozo_nuevo += transferencia
+                    calle_nueva -= transferencia
+
                 vol_rebosado_acum += rebose
-                almacenado_nodos.insertar(nid, volumen_nuevo)
+                almacenado_pozos.insertar(nid, max(0.0, pozo_nuevo))
+                empozado_calle.insertar(nid, max(0.0, calle_nueva))
 
             # Fase 3: Guardar snapshot inmutable en la ListaEnlazada de historial
             vol_transito_total = sum(vol_en_tuberia.valores())
-            snapshot_almacenado = {nid: (almacenado_nodos.obtener(nid) or 0.0) for nid in nodos_ids}
+            snapshot_almacenado = {
+                nid: (almacenado_pozos.obtener(nid) or 0.0) for nid in nodos_ids
+            }
+            snapshot_empozado = {
+                nid: (empozado_calle.obtener(nid) or 0.0) for nid in nodos_ids
+            }
             vol_almacenado_total = sum(snapshot_almacenado.values())
+            vol_empozado_total = sum(snapshot_empozado.values())
 
             estado_paso = EstadoInstante(
                 tiempo_min=tiempo_min,
@@ -409,9 +501,12 @@ class SimuladorRed:
                 estados_tuberias=estados_tuberias,
                 caudal_descarga_ptar_m3s=vol_descarga_paso / dt_seg,
                 volumen_almacenado_nodos_m3=snapshot_almacenado,
+                almacenado_por_nodo_m3=dict(snapshot_almacenado),
+                empozado_por_nodo_m3=dict(snapshot_empozado),
                 volumen_ingresado_acumulado_m3=vol_ingresado_acum,
                 volumen_en_transito_m3=vol_transito_total,
                 volumen_almacenado_total_m3=vol_almacenado_total,
+                volumen_empozado_m3=vol_empozado_total,
                 volumen_rebosado_m3=vol_rebosado_acum,
                 volumen_descargado_acumulado_m3=vol_descargado_acum,
                 dt_min=float(dt_min),
@@ -425,12 +520,13 @@ class SimuladorRed:
         return self.historial.obtener(paso_indice)
 
     def verificar_conservacion_masa(self, tolerancia: float = 1e-6) -> tuple[bool, float]:
-        """Verifica Ingresado == EnTránsito + Almacenado + Rebosado + Descargado."""
+        """Verifica Ingresado == EnTránsito + Pozo + Empozado + Rebose + PTAR."""
         error_maximo = 0.0
         for estado in self.historial:
             total_sistema = (
                 estado.volumen_en_transito_m3
                 + estado.volumen_almacenado_total_m3
+                + estado.volumen_empozado_m3
                 + estado.volumen_rebosado_m3
                 + estado.volumen_descargado_acumulado_m3
             )

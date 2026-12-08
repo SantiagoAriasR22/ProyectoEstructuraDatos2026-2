@@ -115,7 +115,7 @@ class VentanaPrincipal(tk.Tk):
         ttk.Button(barra_ctrl, text="↺ Reiniciar", command=self._reiniciar).pack(side=tk.LEFT, padx=(0, 10))
 
         #Selector de velocidad de animacion en milisegundos entre cada paso
-        ttk.Label(barra_ctrl, text="Velocidad:").pack(side=tk.LEFT)
+        ttk.Label(barra_ctrl, text="Velocidad (ms):").pack(side=tk.LEFT)
         self._var_velocidad_ms = tk.IntVar(value=350)
         ttk.Combobox(
             barra_ctrl,

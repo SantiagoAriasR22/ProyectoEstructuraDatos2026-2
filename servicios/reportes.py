@@ -55,6 +55,7 @@ class ResumenEscenario:
     volumen_descargado_ptar_m3: float
     volumen_almacenado_max_m3: float
     volumen_rebosado_m3: float
+    volumen_empozado_max_m3: float = 0.0
     # Series temporales para las gráficas interactivas (RF11/RF12).
     tiempos_min: list[int] = field(default_factory=list)
     duracion_simulada_min: int = 0
@@ -137,6 +138,7 @@ def analizar_escenario(
     caudal_pico_ptar = 0.0
     minuto_pico_ptar = 0
     vol_almacenado_max = 0.0
+    vol_empozado_max = 0.0
     ultimo_estado: EstadoInstante | None = None
 
     tiempos_min: list[int] = []
@@ -164,6 +166,8 @@ def analizar_escenario(
             minuto_pico_ptar = estado.tiempo_min
         if estado.volumen_almacenado_total_m3 > vol_almacenado_max:
             vol_almacenado_max = estado.volumen_almacenado_total_m3
+        if estado.volumen_empozado_m3 > vol_empozado_max:
+            vol_empozado_max = estado.volumen_empozado_m3
 
         for tid, est_t in estado.estados_tuberias.items():
             if est_t.en_sobrecarga:
@@ -255,6 +259,7 @@ def analizar_escenario(
         volumen_descargado_ptar_m3=ultimo_estado.volumen_descargado_acumulado_m3,
         volumen_almacenado_max_m3=vol_almacenado_max,
         volumen_rebosado_m3=ultimo_estado.volumen_rebosado_m3,
+        volumen_empozado_max_m3=vol_empozado_max,
         tiempos_min=tiempos_min,
         duracion_simulada_min=int(round(duracion_total_min)),
         duracion_lluvia_min=duracion_lluvia_min,
@@ -290,6 +295,7 @@ def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str
         f"Volumen ingresado total: {resumen.volumen_ingresado_m3:.2f} m³",
         f"Volumen descargado en PTAR: {resumen.volumen_descargado_ptar_m3:.2f} m³",
         f"Volumen máximo almacenado en pozos: {resumen.volumen_almacenado_max_m3:.2f} m³",
+        f"Volumen máximo empozado (retornable): {resumen.volumen_empozado_max_m3:.2f} m³",
         f"Volumen rebosado en pozos: {resumen.volumen_rebosado_m3:.2f} m³",
         "",
         f"Top {min(top_n, len(resumen.tuberias_criticas))} tuberías por utilización máxima:",

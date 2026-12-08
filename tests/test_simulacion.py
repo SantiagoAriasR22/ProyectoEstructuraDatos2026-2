@@ -119,10 +119,19 @@ class TestSimuladorRed(unittest.TestCase):
         self.assertAlmostEqual(estado_p3_t1.caudal_m3s, 0.10, places=6)
         self.assertGreater(sim.obtener_estado(1).volumen_almacenado_nodos_m3["M1"], 0.0)
 
-        # Cuando deja de llover, el agua almacenada se drena y todo llega al sumidero T1
+        # Con el modelo de 3 recipientes, parte del excedente se pierde como
+        # rebose externo (no retorna); la conservación global sigue exacta.
         estado_final = sim.obtener_estado(5)
+        self.assertGreater(estado_final.volumen_rebosado_m3, 0.0)
+        total_sistema = (
+            estado_final.volumen_descargado_acumulado_m3
+            + estado_final.volumen_rebosado_m3
+            + estado_final.volumen_almacenado_total_m3
+            + estado_final.volumen_empozado_m3
+            + estado_final.volumen_en_transito_m3
+        )
         self.assertAlmostEqual(
-            estado_final.volumen_descargado_acumulado_m3,
+            total_sistema,
             estado_final.volumen_ingresado_acumulado_m3,
             places=5,
         )
@@ -455,6 +464,127 @@ class TestSimuladorRed(unittest.TestCase):
             self.assertAlmostEqual(
                 base.volumen_ingresado_acumulado_m3,
                 corte_largo.volumen_ingresado_acumulado_m3,
+            )
+
+    def test_demanda_no_cero_durante_vaciado_e_invariantes(self) -> None:
+        """Q_dem >= Q_trans en todo instante; al vaciar P36, Q_dem = Q_trans."""
+        from config import ARCHIVO_DATASET_DEFECTO
+        from servicios.cargador_datos import cargar_red_y_escenarios
+
+        if not ARCHIVO_DATASET_DEFECTO.exists():
+            self.skipTest("DataSetBicentenario.xlsx no está presente.")
+
+        grafo, escenarios = cargar_red_y_escenarios(ARCHIVO_DATASET_DEFECTO)
+        extrema = next(e for e in escenarios if e.nombre == "Extreme rain")
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(
+            extrema,
+            duracion_min=60,
+            intervalo_min=1,
+            duracion_lluvia_min=20,
+        )
+
+        for estado in historial:
+            for est in estado.estados_tuberias.values():
+                self.assertLessEqual(est.caudal_m3s, est.caudal_demanda_m3s + 1e-12)
+                self.assertLessEqual(est.caudal_m3s, est.capacidad_max_m3s + 1e-12)
+                self.assertGreaterEqual(est.utilizacion_pct, 0.0)
+                self.assertLessEqual(est.utilizacion_pct, 100.0)
+                if est.caudal_m3s > 0.0:
+                    self.assertGreater(est.caudal_demanda_m3s, 0.0)
+
+        p36 = historial.obtener(21).estados_tuberias["P36"]
+        self.assertGreater(p36.caudal_m3s, 0.0)
+        self.assertAlmostEqual(p36.caudal_demanda_m3s, p36.caudal_m3s, places=12)
+        self.assertFalse(p36.en_sobrecarga)
+        self.assertAlmostEqual(p36.utilizacion_pct, 100.0, places=9)
+
+        ok_masa, error = sim.verificar_conservacion_masa()
+        self.assertTrue(ok_masa, f"Error de conservación de masa: {error}")
+
+    def test_capacidades_distintas_pozo_fuente_e_inspeccion(self) -> None:
+        """SOURCE almacena hasta 30 m³ y MANHOLE hasta 5 m³, sin superarlos."""
+        from config import CAPACIDAD_POZO_FUENTE_M3, CAPACIDAD_POZO_INSPECCION_M3
+
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("M1", NodoRed(id="M1", tipo=TipoNodo.MANHOLE))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "M1", _tuberia("P1", "S1", "M1", 60.0, 0.01))
+        grafo.agregar_arista("P2", "M1", "T1", _tuberia("P2", "M1", "T1", 60.0, 0.005))
+
+        escenario = EscenarioLluvia(
+            id="E_CAPACIDADES",
+            nombre="Capacidades",
+            intensidades_mm_h=[100.0],
+            duracion_min=30,
+            intervalo_min=1,
+            es_constante=True,
+        )
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(escenario)
+
+        max_fuente = max(e.volumen_almacenado_nodos_m3["S1"] for e in historial)
+        max_inspeccion = max(e.volumen_almacenado_nodos_m3["M1"] for e in historial)
+
+        self.assertLessEqual(max_fuente, CAPACIDAD_POZO_FUENTE_M3 + 1e-9)
+        self.assertLessEqual(max_inspeccion, CAPACIDAD_POZO_INSPECCION_M3 + 1e-9)
+        self.assertGreater(max_fuente, CAPACIDAD_POZO_FUENTE_M3 - 1e-6)
+        self.assertGreater(max_inspeccion, CAPACIDAD_POZO_INSPECCION_M3 - 1e-6)
+        self.assertGreater(max_fuente, max_inspeccion)
+        ok_masa, error = sim.verificar_conservacion_masa()
+        self.assertTrue(ok_masa, f"Error de conservación de masa: {error}")
+
+    def test_empozado_retorna_y_se_vacia_progresivamente(self) -> None:
+        """Tras cortar la lluvia, el charco y luego el pozo se vacían; masa exacta."""
+        grafo = GrafoDirigido()
+        grafo.agregar_nodo("S1", NodoRed(id="S1", tipo=TipoNodo.SOURCE, area_drenaje_ha=1.0, coef_escorrentia=1.0))
+        grafo.agregar_nodo("T1", NodoRed(id="T1", tipo=TipoNodo.SINK))
+        grafo.agregar_arista("P1", "S1", "T1", _tuberia("P1", "S1", "T1", 60.0, 0.05))
+
+        escenario = EscenarioLluvia(
+            id="E_EMPOZADO",
+            nombre="Empozado",
+            intensidades_mm_h=[100.0],
+            duracion_min=60,
+            intervalo_min=1,
+            es_constante=True,
+        )
+        sim = SimuladorRed(grafo)
+        historial = sim.ejecutar(
+            escenario,
+            duracion_min=60,
+            intervalo_min=1,
+            duracion_lluvia_min=20,
+        )
+
+        empozado = [estado.volumen_empozado_m3 for estado in historial]
+        pozo = [estado.volumen_almacenado_total_m3 for estado in historial]
+
+        self.assertGreater(max(empozado), 0.0)
+        self.assertGreater(pozo[20], 0.0)
+        for indice in range(20, 59):
+            self.assertLessEqual(
+                empozado[indice + 1],
+                empozado[indice] + 1e-9,
+                f"El empozado aumentó en t={indice + 1}",
+            )
+        self.assertLess(pozo[59], pozo[20])
+        self.assertAlmostEqual(empozado[59], 0.0, places=6)
+        self.assertAlmostEqual(pozo[59], 0.0, places=6)
+
+        for estado in historial:
+            total_sistema = (
+                estado.volumen_en_transito_m3
+                + estado.volumen_almacenado_total_m3
+                + estado.volumen_empozado_m3
+                + estado.volumen_rebosado_m3
+                + estado.volumen_descargado_acumulado_m3
+            )
+            self.assertLess(
+                abs(total_sistema - estado.volumen_ingresado_acumulado_m3),
+                1e-6,
+                f"Error de masa en t={estado.tiempo_min}",
             )
 
 

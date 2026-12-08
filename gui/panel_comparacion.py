@@ -56,6 +56,31 @@ def _clave_natural(tuberia_id: str) -> tuple[Any, ...]:
     )
 
 
+def _serie_acumulada_con_origen(
+    tiempos_min: list[int],
+    valores: list[float],
+    duracion_simulada_min: int | None = None,
+) -> tuple[list[int], list[float]]:
+    """Alinea una serie de volumen acumulado al final de cada intervalo (t_fin) y parte de (0, 0.0)."""
+    if not tiempos_min or not valores:
+        return ([], [])
+
+    dt = (tiempos_min[1] - tiempos_min[0]) if len(tiempos_min) >= 2 else 1
+    acotar = duracion_simulada_min is not None and duracion_simulada_min > tiempos_min[-1]
+
+    t_fines: list[int] = []
+    for t in tiempos_min:
+        t_fin = t + dt
+        if acotar:
+            assert duracion_simulada_min is not None
+            t_fin = min(t_fin, duracion_simulada_min)
+        t_fines.append(t_fin)
+
+    x_alineado = [0] + t_fines
+    y_alineado = [0.0] + [float(v) for v in valores]
+    return (x_alineado, y_alineado)
+
+
 class PanelComparacion(ttk.Frame):
     """Permite ejecutar, comparar y graficar los escenarios de precipitación."""
 
@@ -442,8 +467,11 @@ class PanelComparacion(ttk.Frame):
             ejes.set_title(f"{tuberia_id} — Utilización de la capacidad", fontsize=10)
             ejes.legend(loc="lower right", fontsize=8)
         elif modo == MODO_VOLUMEN:
-            ejes.plot(tiempos, volumen, color="#2A9D8F", linewidth=2.0, label="Volumen acumulado")
-            ejes.fill_between(tiempos, volumen, color="#2A9D8F", alpha=0.18)
+            x_vol, y_vol = _serie_acumulada_con_origen(
+                tiempos, volumen, resumen.duracion_simulada_min
+            )
+            ejes.plot(x_vol, y_vol, color="#2A9D8F", linewidth=2.0, label="Volumen acumulado")
+            ejes.fill_between(x_vol, y_vol, color="#2A9D8F", alpha=0.18)
             ejes.set_ylabel("Volumen acumulado (m³)")
             ejes.set_title(f"{tuberia_id} — Volumen transportado acumulado", fontsize=10)
         else:
@@ -544,9 +572,18 @@ class PanelComparacion(ttk.Frame):
 
             if len(valores) != len(resumen.tiempos_min):
                 continue
+            if metrica == COMP_REBOSE:
+                x_plot, y_plot = _serie_acumulada_con_origen(
+                    resumen.tiempos_min,
+                    [float(v) for v in valores],
+                    resumen.duracion_simulada_min,
+                )
+            else:
+                x_plot = resumen.tiempos_min
+                y_plot = [float(v) for v in valores]
             ejes.plot(
-                resumen.tiempos_min,
-                [float(v) for v in valores],
+                x_plot,
+                y_plot,
                 linewidth=1.8,
                 label=resumen.nombre_escenario,
             )

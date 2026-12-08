@@ -23,6 +23,20 @@ VELOCIDAD_REFERENCIA_M_S = 1.0  # Supuesto inicial; ajustar según datos del doc
 # en la conservación de masa (ver servicios/simulador.py).
 CAPACIDAD_ALMACENAMIENTO_POZO_M3 = 50.0
 
+# ---------------------------------------------------------------------------
+# Modelo de 3 recipientes por nodo (pozo, empozado retornable y rebose externo)
+# ---------------------------------------------------------------------------
+# Recipiente 1: volumen útil del pozo según el tipo de nodo.
+CAPACIDAD_POZO_FUENTE_M3 = 30.0          # alcantarilla fuente (capta una subcuenca)
+CAPACIDAD_POZO_INSPECCION_M3 = 5.0       # cámara de inspección intermedia
+# Fracción del sobrante que se empoza en la calle y puede retornar a la red.
+FRACCION_REBOSE_RETORNABLE = 0.30
+# Recipiente 2: tope del charco retornable en calle, por tipo de nodo.
+CAPACIDAD_EMPOZADO_FUENTE_M3 = 25.0
+CAPACIDAD_EMPOZADO_INSPECCION_M3 = 5.0
+# Alias histórico: se conserva para no romper imports de versiones anteriores.
+CAPACIDAD_MAX_POZO_M3 = CAPACIDAD_ALMACENAMIENTO_POZO_M3
+
 # Escala oficial de colores según porcentaje de utilización O_i(t)
 # Cada tupla: (limite_superior_inclusivo, nombre_estado, color_hex)
 ESCALA_COLORES = [

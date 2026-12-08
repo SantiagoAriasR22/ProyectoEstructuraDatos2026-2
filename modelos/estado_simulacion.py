@@ -47,10 +47,13 @@ class EstadoInstante:
     estados_tuberias: dict[str, EstadoTuberia] = field(default_factory=dict)
     caudal_descarga_ptar_m3s: float = 0.0
     volumen_almacenado_nodos_m3: dict[str, float] = field(default_factory=dict)
+    almacenado_por_nodo_m3: dict[str, float] = field(default_factory=dict)
+    empozado_por_nodo_m3: dict[str, float] = field(default_factory=dict)
     # Métricas acumuladas para validación de conservación de masa (m³)
     volumen_ingresado_acumulado_m3: float = 0.0
     volumen_en_transito_m3: float = 0.0
     volumen_almacenado_total_m3: float = 0.0
+    volumen_empozado_m3: float = 0.0
     volumen_rebosado_m3: float = 0.0
     volumen_descargado_acumulado_m3: float = 0.0
     # Duración efectiva de este paso (min); permite reconstruir la duración

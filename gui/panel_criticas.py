@@ -95,7 +95,8 @@ class PanelCriticas(ttk.Frame):
                 f"Vol. Ingresado: {estado.volumen_ingresado_acumulado_m3:.1f} m³  |  "
                 f"PTAR: {estado.volumen_descargado_acumulado_m3:.1f} m³\n"
                 f"Vol. Almacenado en pozos: {estado.volumen_almacenado_total_m3:.1f} m³  |  "
-                f"Rebosado: {estado.volumen_rebosado_m3:.1f} m³\n"
+                f"Empozado (retornable): {estado.volumen_empozado_m3:.1f} m³\n"
+                f"Rebosado externo: {estado.volumen_rebosado_m3:.1f} m³\n"
                 f"Tuberías en sobrecarga (demanda > Qmax): {sobrecargadas}  |  Conservación masa: {texto_masa}"
             )
         )
@@ -136,13 +137,19 @@ class PanelCriticas(ttk.Frame):
                 f"Estado: {estado_texto}"
             )
 
+        linea_pozo = ""
+        if estado is not None:
+            vol_pozo = estado.almacenado_por_nodo_m3.get(tuberia.origen, 0.0)
+            vol_empozado = estado.empozado_por_nodo_m3.get(tuberia.origen, 0.0)
+            linea_pozo = f"\nPozo origen ({tuberia.origen}): {vol_pozo:.1f} m³ en pozo | {vol_empozado:.1f} m³ empozado"
+
         self._lbl_tuberia.configure(
             text=(
                 f"ID: {tuberia.id}   ({tuberia.origen} → {tuberia.destino})\n"
                 f"Longitud: {tuberia.longitud_m:.1f} m  |  Diámetro: {tuberia.diametro_m:.2f} m\n"
                 f"Pendiente: {tuberia.pendiente:.4f} m/m  |  Manning n: {tuberia.rugosidad_manning:.3f}\n"
                 f"Capacidad máxima (Qmax): {tuberia.capacidad_max_m3s:.4f} m³/s\n"
-                f"{linea_estado}"
+                f"{linea_estado}{linea_pozo}"
             )
         )
 
