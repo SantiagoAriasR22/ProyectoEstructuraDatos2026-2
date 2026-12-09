@@ -1,5 +1,3 @@
-"""Algoritmos de recorrido (BFS, DFS) y reconstrucción de caminos usando estructuras propias."""
-
 from estructuras.cola import Cola
 from estructuras.grafo import GrafoDirigido
 from estructuras.pila import Pila
@@ -59,11 +57,10 @@ def dfs(grafo: GrafoDirigido, nodo_inicio: str) -> list[str]:
 
 
 def reconstruir_camino(grafo: GrafoDirigido, origen: str, destino: str) -> list[str]:
-    """Encuentra un camino dirigido mínimo en saltos entre origen y destino.
+    #Encuentra un camino dirigido mínimo en saltos entre origen y destino
+    #Usa cola para BFS, TablaHash para almacenar predecesores y Pila para reconstruir el camino
+    #Retorna lista vacía si no existe camino dirigido
 
-    Usa Cola para BFS, TablaHash para almacenar predecesores y Pila para reconstruir el camino.
-    Retorna lista vacía si no existe camino dirigido.
-    """
     if not grafo.contiene_nodo(origen):
         raise KeyError(f"El nodo origen '{origen}' no existe en el grafo.")
     if not grafo.contiene_nodo(destino):
@@ -95,7 +92,7 @@ def reconstruir_camino(grafo: GrafoDirigido, origen: str, destino: str) -> list[
     if not encontrado:
         return []
 
-    # Reconstrucción del camino de atrás hacia adelante usando nuestra Pila propia
+    #Reconstrucción del camino de atrás hacia adelante usando nuestra Pila propia
     pila_camino: Pila[str] = Pila()
     cursor: str | None = destino
     while cursor is not None:

@@ -26,6 +26,10 @@ class EstadoTuberia:
     caudal_demanda_m3s: float = 0.0
     exceso_m3s: float = 0.0
     progreso_frente: float = 0.0
+    # Campos visuales/de tránsito (no intervienen en la física).
+    progreso_cola: float = 0.0
+    volumen_en_transito_m3: float = 0.0
+    utilizacion_transito_pct: float = 0.0
 
     @property
     def deficit_m3s(self) -> float:

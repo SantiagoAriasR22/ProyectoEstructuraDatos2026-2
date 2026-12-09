@@ -34,7 +34,7 @@ class TablaHash(Generic[K, V]):
         return self._tamano
 
     def _indice(self, clave: K) -> int:
-        """Función hash polinomial (estilo Java String.hashCode) sobre la clave."""
+
         if isinstance(clave, str):
             h = 0
             for ch in clave:
@@ -70,7 +70,7 @@ class TablaHash(Generic[K, V]):
         self._tamano += 1
 
     def obtener(self, clave: K) -> V | None:
-        """Devuelve el valor asociado a la clave, o None si no existe."""
+        #Devuelve el valor asociado a la clave, o none si no existe
         bucket = self._buckets[self._indice(clave)]
         entrada = bucket.buscar(lambda e: e.clave == clave)
         return entrada.valor if entrada is not None else None

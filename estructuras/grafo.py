@@ -78,12 +78,12 @@ class GrafoDirigido:
         return self._nodos.obtener(nodo_id)
 
     def obtener_arista(self, arista_id: str) -> Any | None:
-        """Consulta los datos de una tubería por su ID en O(1)."""
+        #Consulta los datos de una tubería por su ID en O(1)
         conexion = self._aristas.obtener(arista_id)
         return conexion.datos if conexion is not None else None
 
     def obtener_aristas_salientes(self, nodo_id: str) -> list[Any]:
-        """Retorna las tuberías que salen del nodo dado."""
+        #Retorna las tuberías que salen del nodo dado
         lista = self._adyacencia_saliente.obtener(nodo_id)
         if lista is None:
             raise KeyError(f"El nodo '{nodo_id}' no existe en el grafo.")

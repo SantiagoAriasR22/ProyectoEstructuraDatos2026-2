@@ -1,21 +1,3 @@
-"""Motor de simulación temporal del flujo en la red (RF04–RF06, RF09–RF10).
-
-Supuestos del modelo (actualizados tras la auditoría P0 y el modelo de 3
-recipientes):
-- La lluvia se calcula con el método racional Q = 0.00278 * C * I * A y se
-  inyecta en los nodos fuente.
-- Cada tubería tiene una Cola propia con longitud = pasos de tránsito
-  (t_i = L_i / V_i), de modo que el agua nunca llega instantáneamente.
-- En cada nodo se manejan tres recipientes:
-    1. pozo de inspección / alcantarilla fuente (volumen útil finito);
-    2. empozado retornable en la calle (charco que puede volver a la red);
-    3. rebose externo (inundación que corre calle abajo y no retorna).
-- La demanda instantánea (lluvia + llegadas) NO incluye el volumen embalsado;
-  el pozo y el charco solo se drenan cuando sobra capacidad en las tuberías.
-- ``O_i(t)`` se calcula con el caudal realmente transportado, por lo que queda
-  siempre en [0, 100]. La sobrecarga se evalúa con la demanda reportada.
-"""
-
 from __future__ import annotations
 
 import math
@@ -37,6 +19,9 @@ from modelos.escenario import EscenarioLluvia
 from modelos.estado_simulacion import EstadoInstante, EstadoTuberia
 from modelos.nodo_red import NodoRed, TipoNodo
 from modelos.tuberia import Tuberia
+
+# Tolerancia para decidir si una posición de la Cola contiene agua.
+EPS_TRANSITO = 1e-9
 
 
 def calcular_caudal_racional(coef_c: float, intensidad_mm_h: float, area_ha: float) -> float:
@@ -210,6 +195,46 @@ class SimuladorRed:
                 # idx 0 (frente) => 1.0 ; idx N-1 (recién entrado) => 1/N
                 return min(1.0, max(0.0, (n - indice) / n))
         return 0.0
+
+    def _datos_transito(
+        self,
+        cola: Cola[float],
+        vol_salido: float,
+        capacidad_max_m3s: float,
+        intervalo_min: int,
+    ) -> tuple[float, float, float, float]:
+        """Datos visuales del bloque de agua que viaja dentro de una tubería.
+
+        No altera la Cola ni la física: solo lee sus valores actuales.
+        Devuelve ``(progreso_frente, progreso_cola, volumen_en_transito, util_transito)``.
+        """
+        valores = cola.como_lista()
+        n = len(valores)
+        indices = [i for i, valor in enumerate(valores) if valor > EPS_TRANSITO]
+
+        if not indices:
+            # Sin agua en la Cola no hay bloque visible: el frente y la cola
+            # vuelven a 0.0 (la animación interpola la salida desde el estado
+            # anterior hacia el destino).
+            return 0.0, 0.0, 0.0, 0.0
+
+        idx_frente = indices[0]
+        idx_cola = indices[-1]
+        frente = self._progreso_frente(cola, vol_salido)
+        cola_p = (n - 1 - idx_cola) / n
+        volumen = sum(valores)
+        q_max_transito = max(valores) / (intervalo_min * 60.0)
+        utilizacion = (
+            min(100.0, (q_max_transito / capacidad_max_m3s) * 100.0)
+            if capacidad_max_m3s > 0.0
+            else 0.0
+        )
+        return (
+            min(1.0, max(0.0, frente)),
+            min(1.0, max(0.0, cola_p)),
+            volumen,
+            min(100.0, max(0.0, utilizacion)),
+        )
 
     def _intensidad_paso(
         self,
@@ -447,6 +472,13 @@ class SimuladorRed:
                     vol_actual_t = vol_en_tuberia.obtener(tuberia.id) or 0.0
                     vol_en_tuberia.insertar(tuberia.id, vol_actual_t + vol_entra)
 
+                    frente, cola_p, vol_transito, util_transito = self._datos_transito(
+                        cola_t,
+                        salidas_paso.obtener(tuberia.id) or 0.0,
+                        tuberia.capacidad_max_m3s,
+                        intervalo,
+                    )
+
                     estados_tuberias[tuberia.id] = EstadoTuberia(
                         tuberia_id=tuberia.id,
                         caudal_m3s=q_transportado,
@@ -454,9 +486,10 @@ class SimuladorRed:
                         utilizacion_pct=utilizacion,
                         caudal_demanda_m3s=q_demanda,
                         exceso_m3s=exceso,
-                        progreso_frente=self._progreso_frente(
-                            cola_t, salidas_paso.obtener(tuberia.id) or 0.0
-                        ),
+                        progreso_frente=frente,
+                        progreso_cola=cola_p,
+                        volumen_en_transito_m3=vol_transito,
+                        utilizacion_transito_pct=util_transito,
                     )
 
                 # 3) Exceso: primero al pozo, luego al empozado retornable y

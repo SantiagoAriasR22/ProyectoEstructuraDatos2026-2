@@ -1,8 +1,5 @@
-"""Carga y validación de archivos de entrada (.csv y .xlsx) para construir el grafo (RF01, RF02)."""
-
 from __future__ import annotations
 
-import csv
 import re
 import unicodedata
 from pathlib import Path
@@ -72,33 +69,6 @@ def _parsear_float(
     return num
 
 
-def _leer_csv(ruta: Path) -> list[dict[str, str]]:
-    """Lee un archivo CSV y retorna una lista de filas con encabezados normalizados."""
-    if not ruta.exists():
-        raise ErrorCargaDatos(f"No se encontró el archivo requerido: {ruta}")
-
-    with ruta.open("r", encoding="utf-8-sig", newline="") as archivo:
-        muestra = archivo.read(2048)
-        if not muestra.strip():
-            raise ErrorCargaDatos(f"El archivo está vacío: {ruta}")
-        archivo.seek(0)
-        delimitador = ";" if muestra.count(";") > muestra.count(",") else ","
-        lector = csv.DictReader(archivo, delimiter=delimitador)
-        if not lector.fieldnames:
-            raise ErrorCargaDatos(f"El archivo no contiene encabezados: {ruta}")
-
-        filas: list[dict[str, str]] = []
-        for fila in lector:
-            fila_norm = {
-                _normalizar_texto(k): (v.strip() if isinstance(v, str) else "")
-                for k, v in fila.items()
-                if k is not None
-            }
-            if any(v != "" for v in fila_norm.values()):
-                filas.append(fila_norm)
-        return filas
-
-
 def _leer_hojas_excel(ruta: Path) -> dict[str, list[dict[str, Any]]]:
     """Lee todas las hojas de un archivo .xlsx usando openpyxl."""
     if not ruta.exists():
@@ -138,7 +108,7 @@ def _buscar_tabla_por_alias(
     tablas: dict[str, list[dict[str, Any]]],
     alias: tuple[str, ...],
 ) -> list[dict[str, Any]] | None:
-    """Busca una hoja o archivo CSV en un diccionario normalizado usando alias."""
+    """Busca una hoja de Excel en un diccionario normalizado usando alias."""
     for nombre in alias:
         if nombre in tablas:
             return tablas[nombre]
@@ -389,35 +359,6 @@ def _construir_desde_tablas(
     return grafo, escenarios
 
 
-def cargar_desde_directorio_csv(directorio: Path) -> tuple[GrafoDirigido, list[EscenarioLluvia]]:
-    """Carga la red y los escenarios desde archivos CSV ubicados en un directorio."""
-    if not directorio.exists() or not directorio.is_dir():
-        raise ErrorCargaDatos(f"El directorio de datos CSV no existe: {directorio}")
-
-    tablas: dict[str, list[dict[str, Any]]] = {}
-    for archivo_csv in directorio.glob("*.csv"):
-        tablas[_normalizar_texto(archivo_csv.stem)] = _leer_csv(archivo_csv)
-
-    filas_sources = _buscar_tabla_por_alias(tablas, ("sources", "source", "fuentes", "alcantarillas"))
-    filas_sinks = _buscar_tabla_por_alias(tablas, ("sinks", "sink", "sumideros"))
-    filas_pipes = _buscar_tabla_por_alias(tablas, ("pipes", "pipe", "tuberias"))
-    filas_basins = _buscar_tabla_por_alias(tablas, ("drainage_basin", "drainage_basins", "basins", "cuencas", "areas_drenaje"))
-    filas_escenarios = _buscar_tabla_por_alias(tablas, ("precipitation_scenarios", "scenarios", "escenarios", "lluvia"))
-    filas_nodos = _buscar_tabla_por_alias(tablas, ("nodes", "nodos", "pozos", "manholes"))
-
-    if filas_pipes is None:
-        raise ErrorCargaDatos(f"No se encontró el archivo CSV de tuberías (pipes.csv / tuberias.csv) en {directorio}")
-
-    return _construir_desde_tablas(
-        filas_sources=filas_sources or [],
-        filas_sinks=filas_sinks or [],
-        filas_pipes=filas_pipes,
-        filas_basins=filas_basins,
-        filas_escenarios=filas_escenarios,
-        filas_nodos=filas_nodos,
-    )
-
-
 def cargar_desde_excel(ruta_excel: Path) -> tuple[GrafoDirigido, list[EscenarioLluvia]]:
     """Carga la red y los escenarios desde un libro Excel (.xlsx) como DataSetBicentenario.xlsx."""
     hojas = _leer_hojas_excel(ruta_excel)
@@ -446,13 +387,11 @@ def cargar_desde_excel(ruta_excel: Path) -> tuple[GrafoDirigido, list[EscenarioL
 
 
 def cargar_red_y_escenarios(ruta: Path) -> tuple[GrafoDirigido, list[EscenarioLluvia]]:
-    """Punto de entrada unificado: detecta si la ruta es un .xlsx o una carpeta con .csv."""
+    """Punto de entrada unificado para cargar la red y escenarios desde un archivo .xlsx."""
     if not ruta.exists():
         raise ErrorCargaDatos(f"La ruta de datos no existe: {ruta}")
-    if ruta.is_dir():
-        return cargar_desde_directorio_csv(ruta)
-    if ruta.suffix.lower() == ".xlsx":
+    if ruta.is_file() and ruta.suffix.lower() == ".xlsx":
         return cargar_desde_excel(ruta)
     raise ErrorCargaDatos(
-        f"Formato no soportado para '{ruta.name}'. Usa una carpeta con archivos .csv o un archivo .xlsx."
+        f"Formato no soportado para '{ruta.name}'. Selecciona un archivo Excel (.xlsx)."
     )

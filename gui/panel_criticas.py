@@ -35,6 +35,14 @@ class PanelCriticas(ttk.Frame):
         )
         self._lbl_resumen.pack(fill=tk.X)
 
+        self._lbl_masa = ttk.Label(
+            marco_resumen,
+            text="",
+            justify=tk.LEFT,
+            font=("Segoe UI", 9),
+        )
+        self._lbl_masa.pack(fill=tk.X)
+
         # 2. Inspector de tubería seleccionada (RF08)
         marco_inspector = ttk.LabelFrame(self, text="Tubería Seleccionada (clic en grafo o tabla)", padding=8)
         marco_inspector.pack(fill=tk.X, pady=(0, 8))
@@ -81,7 +89,14 @@ class PanelCriticas(ttk.Frame):
         masa_ok: bool | None = None,
     ) -> None:
         sobrecargadas = sum(1 for e in estado.estados_tuberias.values() if e.en_sobrecarga)
-        texto_masa = "OK (exacta)" if masa_ok else ("Revisar" if masa_ok is False else "N/A")
+        total_sistema = (
+            estado.volumen_descargado_acumulado_m3
+            + estado.volumen_en_transito_m3
+            + estado.volumen_almacenado_total_m3
+            + estado.volumen_empozado_m3
+            + estado.volumen_rebosado_m3
+        )
+        error_actual = abs(estado.volumen_ingresado_acumulado_m3 - total_sistema)
         texto_tiempo = (
             f"{estado.tiempo_min}–{estado.tiempo_fin_min} min"
             if estado.dt_min > 1
@@ -97,8 +112,13 @@ class PanelCriticas(ttk.Frame):
                 f"Vol. Almacenado en pozos: {estado.volumen_almacenado_total_m3:.1f} m³  |  "
                 f"Empozado (retornable): {estado.volumen_empozado_m3:.1f} m³\n"
                 f"Rebosado externo: {estado.volumen_rebosado_m3:.1f} m³\n"
-                f"Tuberías en sobrecarga (demanda > Qmax): {sobrecargadas}  |  Conservación masa: {texto_masa}"
+                f"Tuberías en sobrecarga (demanda > Qmax): {sobrecargadas}"
             )
+        )
+        color_masa = "" if error_actual <= 1e-6 else "#C0392B"
+        self._lbl_masa.configure(
+            text=f"Conservación masa: error {error_actual:.2e} m³",
+            foreground=color_masa,
         )
 
         # Actualizar tabla de críticas usando nuestro MergeSort propio
@@ -134,7 +154,8 @@ class PanelCriticas(ttk.Frame):
                 f"Q transportado: {est.caudal_m3s:.4f} m³/s  |  Uso: {est.utilizacion_pct:.1f}% ({desc})\n"
                 f"Q demandado: {est.caudal_demanda_m3s:.4f} m³/s  |  "
                 f"Exceso: {est.exceso_m3s:.4f} m³/s\n"
-                f"Estado: {estado_texto}"
+                f"Estado: {estado_texto}\n"
+                f"En tránsito: {est.volumen_en_transito_m3:.1f} m³"
             )
 
         linea_pozo = ""

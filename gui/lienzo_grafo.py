@@ -120,17 +120,51 @@ class LienzoGrafo(ttk.Frame):
         alpha = min(1.0, max(0.0, float(alpha)))
         for tuberia in self._grafo.obtener_todas_las_aristas():
             assert isinstance(tuberia, Tuberia)
-            p0 = self._progreso_de(estado, tuberia.id)
-            p1 = self._progreso_de(estado_siguiente, tuberia.id) if estado_siguiente is not None else p0
-            progreso = min(1.0, max(0.0, p0 + alpha * (p1 - p0)))
 
-            estado_t: EstadoTuberia | None = None
-            if estado is not None:
-                estado_t = estado.estados_tuberias.get(tuberia.id)
-            if estado_t is None and estado_siguiente is not None:
-                estado_t = estado_siguiente.estados_tuberias.get(tuberia.id)
+            est0 = estado.estados_tuberias.get(tuberia.id) if estado is not None else None
+            est1 = (
+                estado_siguiente.estados_tuberias.get(tuberia.id)
+                if estado_siguiente is not None
+                else None
+            )
+            c0 = self._progreso_cola_de(estado, tuberia.id)
+            f0 = self._progreso_de(estado, tuberia.id)
 
-            self._actualizar_tuberia(tuberia.id, progreso, estado_t)
+            if estado_siguiente is None:
+                p_cola, p_frente = c0, f0
+            else:
+                c1 = self._progreso_cola_de(estado_siguiente, tuberia.id)
+                f1 = self._progreso_de(estado_siguiente, tuberia.id)
+                tiene_agua_0 = f0 > c0
+                tiene_agua_1 = f1 > c1
+                if tiene_agua_0 and tiene_agua_1:
+                    p_cola = c0 + alpha * (c1 - c0)
+                    p_frente = f0 + alpha * (f1 - f0)
+                elif tiene_agua_0 and not tiene_agua_1:
+                    # El bloque termina de salir: se desliza hasta el destino
+                    # en lugar de retroceder hacia el origen.
+                    p_cola = c0 + alpha * (1.0 - c0)
+                    p_frente = f0 + alpha * (1.0 - f0)
+                elif (not tiene_agua_0) and tiene_agua_1:
+                    # El bloque recién empieza a entrar.
+                    p_cola = alpha * c1
+                    p_frente = alpha * f1
+                else:
+                    p_cola = 0.0
+                    p_frente = 0.0
+
+            p_cola = min(1.0, max(0.0, p_cola))
+            p_frente = min(1.0, max(0.0, p_frente))
+            if p_frente < p_cola:
+                p_frente = p_cola
+
+            estado_visual = est0 if est0 is not None else est1
+            if est0 is None or (
+                f0 <= c0 and est1 is not None and f1 > c1
+            ):
+                # Al empezar a entrar, toma el color del estado que ya trae agua.
+                estado_visual = est1
+            self._actualizar_tuberia(tuberia.id, p_cola, p_frente, estado_visual)
 
         self._actualizar_nodos()
 
@@ -140,7 +174,7 @@ class LienzoGrafo(ttk.Frame):
             self.actualizar_estado(self._estado_actual, None, 0.0, self._fase_flujo)
         else:
             for tid in self._items_tuberia:
-                self._actualizar_tuberia(tid, 0.0, None)
+                self._actualizar_tuberia(tid, 0.0, 0.0, None)
 
     def resaltar_nodos(self, nodos_ids: list[str]) -> None:
         self._nodos_resaltados = set(nodos_ids)
@@ -209,7 +243,7 @@ class LienzoGrafo(ttk.Frame):
             self.actualizar_estado(self._estado_actual, None, 0.0, self._fase_flujo)
         else:
             for tid in self._items_tuberia:
-                self._actualizar_tuberia(tid, 0.0, None)
+                self._actualizar_tuberia(tid, 0.0, 0.0, None)
             self._actualizar_nodos()
 
     def _dibujar_tuberias(self, ancho: int, alto: int) -> None:
@@ -336,10 +370,20 @@ class LienzoGrafo(ttk.Frame):
             return 0.0
         return min(1.0, max(0.0, est.progreso_frente))
 
+    @staticmethod
+    def _progreso_cola_de(estado: EstadoInstante | None, tuberia_id: str) -> float:
+        if estado is None:
+            return 0.0
+        est = estado.estados_tuberias.get(tuberia_id)
+        if est is None:
+            return 0.0
+        return min(1.0, max(0.0, est.progreso_cola))
+
     def _actualizar_tuberia(
         self,
         tuberia_id: str,
-        progreso: float,
+        p_cola: float,
+        p_frente: float,
         estado_t: EstadoTuberia | None,
     ) -> None:
         items = self._items_tuberia.get(tuberia_id)
@@ -361,16 +405,22 @@ class LienzoGrafo(ttk.Frame):
             font=("Segoe UI", 7, "bold" if seleccionada else "normal"),
         )
 
-        if progreso <= 0.0 or estado_t is None:
+        if estado_t is None or (p_frente - p_cola) <= 1e-4:
             self.canvas.itemconfigure(items["agua"], state=tk.HIDDEN)
             self.canvas.itemconfigure(items["flujo"], state=tk.HIDDEN)
             return
 
-        xp = x1 + progreso * (x2 - x1)
-        yp = y1 + progreso * (y2 - y1)
-        color, _ = obtener_color_y_estado(estado_t.utilizacion_pct, estado_t.en_sobrecarga)
+        x_cola = x1 + p_cola * (x2 - x1)
+        y_cola = y1 + p_cola * (y2 - y1)
+        x_frente = x1 + p_frente * (x2 - x1)
+        y_frente = y1 + p_frente * (y2 - y1)
 
-        self.canvas.coords(items["agua"], x1, y1, xp, yp)
+        # El color refleja el agua que sigue viajando: un bloque que entró al
+        # 100 % se mantiene rojo aunque la entrada actual sea 0.
+        util_visual = max(estado_t.utilizacion_pct, estado_t.utilizacion_transito_pct)
+        color, _ = obtener_color_y_estado(util_visual, estado_t.en_sobrecarga)
+
+        self.canvas.coords(items["agua"], x_cola, y_cola, x_frente, y_frente)
         self.canvas.itemconfigure(
             items["agua"],
             state=tk.NORMAL,
@@ -379,13 +429,9 @@ class LienzoGrafo(ttk.Frame):
             arrow=tk.LAST,
         )
 
-        hay_circulacion = estado_t.caudal_m3s > 0.0 or estado_t.progreso_frente > 0.0
-        if hay_circulacion:
-            self.canvas.coords(items["flujo"], x1, y1, xp, yp)
-            self.canvas.itemconfigure(items["flujo"], state=tk.NORMAL)
-            self._animar_corriente(items["flujo"])
-        else:
-            self.canvas.itemconfigure(items["flujo"], state=tk.HIDDEN)
+        self.canvas.coords(items["flujo"], x_cola, y_cola, x_frente, y_frente)
+        self.canvas.itemconfigure(items["flujo"], state=tk.NORMAL)
+        self._animar_corriente(items["flujo"])
 
     def _soporta_dashoffset(self) -> bool:
         if self._dashoffset_soportado is None:

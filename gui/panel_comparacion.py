@@ -56,6 +56,43 @@ def _clave_natural(tuberia_id: str) -> tuple[Any, ...]:
     )
 
 
+def _tiempos_fin_intervalo(
+    tiempos_min: list[int],
+    duracion_simulada_min: int | None = None,
+) -> list[int]:
+    """Etiqueta cada intervalo con su minuto de cierre (t_fin).
+
+    ``res.tiempos_min`` guarda el inicio de cada intervalo (0, dt, 2dt, ...),
+    mientras que la pestaña de simulación muestra el cierre (t = dt, 2dt, ...).
+    Si la lista ya viene etiquetada con t_fin (primer valor > 0), se devuelve
+    intacta para evitar un doble corrimiento.
+    """
+    if not tiempos_min:
+        return []
+    if tiempos_min[0] > 0:
+        return list(tiempos_min)
+
+    if len(tiempos_min) >= 2:
+        dt = tiempos_min[1] - tiempos_min[0]
+    elif duracion_simulada_min is not None and duracion_simulada_min > 0:
+        dt = duracion_simulada_min
+    else:
+        dt = 1
+
+    acotar = (
+        duracion_simulada_min is not None
+        and duracion_simulada_min > tiempos_min[-1]
+    )
+    t_fines: list[int] = []
+    for t in tiempos_min:
+        t_fin = t + dt
+        if acotar:
+            assert duracion_simulada_min is not None
+            t_fin = min(t_fin, duracion_simulada_min)
+        t_fines.append(t_fin)
+    return t_fines
+
+
 def _serie_acumulada_con_origen(
     tiempos_min: list[int],
     valores: list[float],
@@ -65,17 +102,7 @@ def _serie_acumulada_con_origen(
     if not tiempos_min or not valores:
         return ([], [])
 
-    dt = (tiempos_min[1] - tiempos_min[0]) if len(tiempos_min) >= 2 else 1
-    acotar = duracion_simulada_min is not None and duracion_simulada_min > tiempos_min[-1]
-
-    t_fines: list[int] = []
-    for t in tiempos_min:
-        t_fin = t + dt
-        if acotar:
-            assert duracion_simulada_min is not None
-            t_fin = min(t_fin, duracion_simulada_min)
-        t_fines.append(t_fin)
-
+    t_fines = _tiempos_fin_intervalo(tiempos_min, duracion_simulada_min)
     x_alineado = [0] + t_fines
     y_alineado = [0.0] + [float(v) for v in valores]
     return (x_alineado, y_alineado)
@@ -449,6 +476,7 @@ class PanelComparacion(ttk.Frame):
 
         ejes.set_axis_on()
         tiempos = list(resumen.tiempos_min)
+        x_fin = _tiempos_fin_intervalo(tiempos, resumen.duracion_simulada_min)
         q_trans = [float(v) for v in self._datos_serie(serie, "q_trans")]
         q_dem = [float(v) for v in self._datos_serie(serie, "q_dem")]
         utilizacion = [float(v) for v in self._datos_serie(serie, "utilizacion")]
@@ -460,11 +488,11 @@ class PanelComparacion(ttk.Frame):
         if modo == MODO_UTILIZACION:
             for limite_inferior, limite_superior, color in BANDAS_UTILIZACION:
                 ejes.axhspan(limite_inferior, min(limite_superior, 105.0), color=color, alpha=0.12, lw=0)
-            ejes.plot(tiempos, utilizacion, color="#34495E", linewidth=1.8, label="Utilización")
-            self._marcar_sobrecarga(ejes, tiempos, utilizacion, sobrecarga)
+            ejes.plot(x_fin, utilizacion, color="#34495E", linewidth=1.8, label="Utilización")
+            self._marcar_sobrecarga(ejes, x_fin, utilizacion, sobrecarga)
             ejes.set_ylim(0.0, 105.0)
             ejes.set_ylabel("Utilización (%)")
-            ejes.set_title(f"{tuberia_id} — Utilización de la capacidad", fontsize=10)
+            ejes.set_title(f"{tuberia_id} — Utilización (%) vs. Tiempo (min)", fontsize=10)
             ejes.legend(loc="lower right", fontsize=8)
         elif modo == MODO_VOLUMEN:
             x_vol, y_vol = _serie_acumulada_con_origen(
@@ -473,19 +501,19 @@ class PanelComparacion(ttk.Frame):
             ejes.plot(x_vol, y_vol, color="#2A9D8F", linewidth=2.0, label="Volumen acumulado")
             ejes.fill_between(x_vol, y_vol, color="#2A9D8F", alpha=0.18)
             ejes.set_ylabel("Volumen acumulado (m³)")
-            ejes.set_title(f"{tuberia_id} — Volumen transportado acumulado", fontsize=10)
+            ejes.set_title(f"{tuberia_id} — Volumen acumulado transportado vs. Tiempo (min)", fontsize=10)
         else:
-            ejes.plot(tiempos, q_trans, color="#0077B6", linewidth=1.8, label="Q transportado")
-            ejes.fill_between(tiempos, q_trans, color="#0077B6", alpha=0.15)
+            ejes.plot(x_fin, q_trans, color="#0077B6", linewidth=1.8, label="Q transportado")
+            ejes.fill_between(x_fin, q_trans, color="#0077B6", alpha=0.15)
             ejes.axhline(
                 qmax, color="#E74C3C", linestyle="--", linewidth=1.2,
                 label=f"Qmax = {qmax:.4f} m³/s",
             )
             if self._var_demanda.get():
-                ejes.plot(tiempos, q_dem, color="#F39C12", linewidth=1.0, label="Q demandado")
-            self._marcar_sobrecarga(ejes, tiempos, q_trans, sobrecarga)
+                ejes.plot(x_fin, q_dem, color="#F39C12", linewidth=1.0, label="Q demandado")
+            self._marcar_sobrecarga(ejes, x_fin, q_trans, sobrecarga)
             ejes.set_ylabel("Caudal (m³/s)")
-            ejes.set_title(f"{tuberia_id} — Caudal transportado vs. Qmax", fontsize=10)
+            ejes.set_title(f"{tuberia_id} — Caudal transportado vs. Tiempo (min)", fontsize=10)
             ejes.legend(loc="upper right", fontsize=8)
 
         ejes.set_xlabel("Tiempo (min)")
@@ -496,8 +524,11 @@ class PanelComparacion(ttk.Frame):
 
         pico = max(q_trans) if q_trans else 0.0
         indice_pico = q_trans.index(pico) if q_trans else 0
-        minuto_pico = tiempos[indice_pico] if tiempos else 0
-        primera_llegada = serie.get("minuto_primera_llegada")
+        minuto_pico = x_fin[indice_pico] if x_fin else 0
+        primera_llegada = next(
+            (x_fin[i] for i, caudal in enumerate(q_trans) if caudal > 0.0),
+            None,
+        )
         texto_primera = f"min {primera_llegada}" if primera_llegada is not None else "sin flujo"
         pasos_sobrecarga = sum(1 for valor in sobrecarga if valor)
         volumen_total = volumen[-1] if volumen else 0.0
@@ -541,16 +572,16 @@ class PanelComparacion(ttk.Frame):
         metrica = self._var_metrica_comp.get()
         if metrica == COMP_REBOSE:
             ylabel = "Volumen rebosado (m³)"
-            titulo = "Volumen rebosado acumulado en pozos"
+            titulo = "Volumen rebosado acumulado vs. Tiempo (min)"
         elif metrica == COMP_SOBRECARGA:
             ylabel = "Tuberías en sobrecarga"
-            titulo = "Tuberías con demanda > Qmax por minuto"
+            titulo = "Tuberías en sobrecarga vs. Tiempo (min)"
         elif metrica == COMP_TUBERIA:
             ylabel = "Caudal transportado (m³/s)"
-            titulo = f"Caudal transportado de {self._var_tuberia.get()} en todos los escenarios"
+            titulo = f"{self._var_tuberia.get()} — Caudal transportado por escenario vs. Tiempo (min)"
         else:
             ylabel = "Caudal (m³/s)"
-            titulo = "Descarga en la PTAR Punta Canoa"
+            titulo = "Descarga PTAR Punta Canoa vs. Tiempo (min)"
 
         trazado = False
         for escenario_id in self._ids_orden:
@@ -579,7 +610,10 @@ class PanelComparacion(ttk.Frame):
                     resumen.duracion_simulada_min,
                 )
             else:
-                x_plot = resumen.tiempos_min
+                x_plot = _tiempos_fin_intervalo(
+                    resumen.tiempos_min,
+                    resumen.duracion_simulada_min,
+                )
                 y_plot = [float(v) for v in valores]
             ejes.plot(
                 x_plot,

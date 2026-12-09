@@ -56,9 +56,8 @@ class VentanaPrincipal(tk.Tk):
         barra_top = ttk.Frame(self, padding=(10, 8))
         barra_top.pack(fill=tk.X)
 
-        #Botones para cargar archivos de entrada desde el explorador de archivos
-        ttk.Button(barra_top, text="Cargar Excel (.xlsx)", command=self._dialogo_cargar_excel).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(barra_top, text="Cargar Carpeta CSV", command=self._dialogo_cargar_csv).pack(side=tk.LEFT, padx=(0, 8))
+        #Boton para cargar archivo Excel de entrada desde el explorador de archivos
+        ttk.Button(barra_top, text="Cargar Excel (.xlsx)", command=self._dialogo_cargar_excel).pack(side=tk.LEFT, padx=(0, 8))
 
         #Selector del escenario de lluvia (cuando cambia se recalcula la simulacion)
         ttk.Label(barra_top, text="Escenario:").pack(side=tk.LEFT)
@@ -180,12 +179,6 @@ class VentanaPrincipal(tk.Tk):
             title="Seleccionar archivo Excel de la red",
             filetypes=[("Excel (*.xlsx)", "*.xlsx")],
         )
-        if ruta:
-            self._cargar_desde_ruta(Path(ruta))
-
-    #Abre una ventana del explorador para seleccionar una carpeta con archivos CSV y cargarlos
-    def _dialogo_cargar_csv(self) -> None:
-        ruta = filedialog.askdirectory(title="Seleccionar carpeta con archivos CSV")
         if ruta:
             self._cargar_desde_ruta(Path(ruta))
 
