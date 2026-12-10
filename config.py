@@ -1,54 +1,54 @@
-"""Configuración global y constantes del proyecto Ciudad Bicentenario."""
+#configuracion global, constantes hidraulicas, escala de colores y coordenadas de dibujo del proyecto
 
 from pathlib import Path
 
-# Rutas del proyecto
+#carpeta raiz del proyecto y carpeta opcional data
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
+#busca el excel oficial primero en la raiz y, si no esta ahi, dentro de la carpeta data
 ARCHIVO_DATASET_DEFECTO = (
     BASE_DIR / "DataSetBicentenario.xlsx"
     if (BASE_DIR / "DataSetBicentenario.xlsx").exists()
     else DATA_DIR / "DataSetBicentenario.xlsx"
 )
 
-# Parámetros por defecto de la simulación temporal
+#parametros temporales e hidraulicos por defecto para la simulacion
 DURACION_DEFECTO_MIN = 60
 INTERVALO_DEFECTO_MIN = 1
-VELOCIDAD_REFERENCIA_M_S = 1.0  # Supuesto inicial; ajustar según datos del docente
+#velocidad de referencia en m sobre s usada para calcular el tiempo de transito en cada tuberia
+VELOCIDAD_REFERENCIA_M_S = 1.0
 
-# Capacidad máxima de almacenamiento temporal por pozo de inspección (m³).
-# Simplificación académica del modelo: un pozo real no almacena decenas de
-# metros cúbicos. Este tope evita que los nodos actúen como embalses infinitos;
-# el volumen que no cabe se registra como "volumen rebosado" y se contabiliza
-# en la conservación de masa (ver servicios/simulador.py).
+#tope general heredado de almacenamiento por pozo en metros cubicos para compatibilidad
 CAPACIDAD_ALMACENAMIENTO_POZO_M3 = 50.0
 
-# ---------------------------------------------------------------------------
-# Modelo de 3 recipientes por nodo (pozo, empozado retornable y rebose externo)
-# ---------------------------------------------------------------------------
-# Recipiente 1: volumen útil del pozo según el tipo de nodo.
-CAPACIDAD_POZO_FUENTE_M3 = 30.0          # alcantarilla fuente (capta una subcuenca)
-CAPACIDAD_POZO_INSPECCION_M3 = 5.0       # cámara de inspección intermedia
-# Fracción del sobrante que se empoza en la calle y puede retornar a la red.
+#modelo de 3 recipientes por nodo: pozo, empozado retornable en calle y rebose externo
+#recipiente 1: volumen util del pozo en m3 segun si el nodo es alcantarilla fuente o pozo intermedio
+CAPACIDAD_POZO_FUENTE_M3 = 30.0
+CAPACIDAD_POZO_INSPECCION_M3 = 5.0
+#porcentaje del sobrante que queda empozado en la calle y puede volver a entrar cuando baje el nivel
 FRACCION_REBOSE_RETORNABLE = 0.30
-# Recipiente 2: tope del charco retornable en calle, por tipo de nodo.
+#recipiente 2: capacidad maxima del charco retornable en calle en m3 segun el tipo de nodo
 CAPACIDAD_EMPOZADO_FUENTE_M3 = 25.0
 CAPACIDAD_EMPOZADO_INSPECCION_M3 = 5.0
-# Alias histórico: se conserva para no romper imports de versiones anteriores.
+#alias conservado por compatibilidad con imports anteriores
 CAPACIDAD_MAX_POZO_M3 = CAPACIDAD_ALMACENAMIENTO_POZO_M3
 
-# Escala oficial de colores según porcentaje de utilización O_i(t)
-# Cada tupla: (limite_superior_inclusivo, nombre_estado, color_hex)
+#escala oficial de colores segun porcentaje de utilizacion: limite superior, descripcion y color hexadecimal
 ESCALA_COLORES = [
-    (25.0, "Baja utilización", "#2ECC71"),                # 0 - 25 % (Verde)
-    (50.0, "Utilización moderada", "#F1C40F"),            # >25 - 50 % (Amarillo)
-    (75.0, "Utilización alta", "#E67E22"),                # >50 - 75 % (Naranja)
-    (100.0, "Cercana a la capacidad máxima", "#E74C3C"),  # >75 - 100 % (Rojo)
+    #0 a 25 por ciento: verde
+    (25.0, "Baja utilización", "#2ECC71"),
+    #mayor a 25 hasta 50 por ciento: amarillo
+    (50.0, "Utilización moderada", "#F1C40F"),
+    #mayor a 50 hasta 75 por ciento: naranja
+    (75.0, "Utilización alta", "#E67E22"),
+    #mayor a 75 hasta 100 por ciento: rojo
+    (100.0, "Cercana a la capacidad máxima", "#E74C3C"),
 ]
-COLOR_CAPACIDAD_EXCEDIDA = "#7B1F1F"                      # >100 % (Rojo oscuro)
+#quinto nivel reservado para sobrecarga cuando la demanda supera Qmax: rojo oscuro
+COLOR_CAPACIDAD_EXCEDIDA = "#7B1F1F"
 ESTADO_CAPACIDAD_EXCEDIDA = "Capacidad excedida"
 
-# Coordenadas esquemáticas del Anexo 2 para visualización cuando el archivo no trae (x, y)
+#coordenadas esquematicas del Anexo 2 para ubicar los 46 nodos en el lienzo cuando el excel no trae x, y
 COORDENADAS_ANEXO2: dict[str, tuple[float, float]] = {
     "6": (42, 95), "Q": (31, 95), "R": (53, 95),
     "O": (31, 87), "P": (53, 87),
@@ -66,20 +66,15 @@ COORDENADAS_ANEXO2: dict[str, tuple[float, float]] = {
 }
 
 
+#devuelve el color hexadecimal y el texto de estado segun la utilizacion y la bandera de sobrecarga
 def obtener_color_y_estado(
     porcentaje_utilizacion: float,
     en_sobrecarga: bool = False,
 ) -> tuple[str, str]:
-    """Devuelve (color_hex, descripcion_estado) para una utilización.
-
-    La escala de cinco niveles de la guía se mantiene intacta. Como la
-    utilización transportada ahora está acotada a 100 %, el estado "Capacidad
-    excedida" (rojo oscuro) se decide con la bandera ``en_sobrecarga``, que
-    refleja si la demanda instantánea superó Qmax. Se conserva también el
-    comportamiento histórico para porcentajes > 100.
-    """
+    #si hubo sobrecarga o la utilizacion supera 100 por ciento, retorna rojo oscuro de capacidad excedida
     if en_sobrecarga or porcentaje_utilizacion > 100.0:
         return COLOR_CAPACIDAD_EXCEDIDA, ESTADO_CAPACIDAD_EXCEDIDA
+    #recorre los cuatro rangos de la escala oficial y devuelve el primero que contenga el porcentaje
     for limite, estado, color in ESCALA_COLORES:
         if porcentaje_utilizacion <= limite:
             return color, estado

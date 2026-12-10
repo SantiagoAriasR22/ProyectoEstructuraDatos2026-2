@@ -4,18 +4,21 @@ from estructuras.pila import Pila
 from estructuras.tabla_hash import TablaHash
 
 
+#recorrido en amplitud BFS por niveles usando Cola y TablaHash propias
 def bfs(grafo: GrafoDirigido, nodo_inicio: str) -> list[str]:
-    """Recorrido en amplitud (Breadth-First Search) usando Cola y TablaHash propias."""
     if not grafo.contiene_nodo(nodo_inicio):
         raise KeyError(f"El nodo inicial '{nodo_inicio}' no existe en el grafo.")
 
+    #tabla hash para no repetir nodos y cola FIFO para explorar nivel por nivel
     visitados: TablaHash[str, bool] = TablaHash()
     cola: Cola[str] = Cola()
     orden: list[str] = []
 
+    #marca el nodo inicial como visitado y lo mete a la cola
     visitados.insertar(nodo_inicio, True)
     cola.encolar(nodo_inicio)
 
+    #mientras queden nodos pendientes, saca el primero y encola sus vecinos no visitados
     while not cola.esta_vacia():
         actual = cola.desencolar()
         orden.append(actual)
@@ -28,11 +31,12 @@ def bfs(grafo: GrafoDirigido, nodo_inicio: str) -> list[str]:
     return orden
 
 
+#recorrido en profundidad DFS iterativo usando Pila y TablaHash propias
 def dfs(grafo: GrafoDirigido, nodo_inicio: str) -> list[str]:
-    """Recorrido en profundidad (Depth-First Search) iterativo usando Pila y TablaHash propias."""
     if not grafo.contiene_nodo(nodo_inicio):
         raise KeyError(f"El nodo inicial '{nodo_inicio}' no existe en el grafo.")
 
+    #tabla hash para registrar visitados y pila LIFO para bajar por cada rama
     visitados: TablaHash[str, bool] = TablaHash()
     pila: Pila[str] = Pila()
     orden: list[str] = []
@@ -40,6 +44,7 @@ def dfs(grafo: GrafoDirigido, nodo_inicio: str) -> list[str]:
     pila.apilar(nodo_inicio)
 
     while not pila.esta_vacia():
+        #saca el ultimo nodo apilado y lo salta si ya fue visitado antes
         actual = pila.desapilar()
         if visitados.contiene(actual):
             continue
@@ -47,7 +52,7 @@ def dfs(grafo: GrafoDirigido, nodo_inicio: str) -> list[str]:
         visitados.insertar(actual, True)
         orden.append(actual)
 
-        # Se apilan en orden inverso para visitar primero el primer vecino de la lista de adyacencia
+        #apila los vecinos en orden inverso para visitar primero el primer vecino de la lista de adyacencia
         vecinos = grafo.obtener_vecinos(actual)
         for vecino in reversed(vecinos):
             if not visitados.contiene(vecino):
@@ -56,19 +61,18 @@ def dfs(grafo: GrafoDirigido, nodo_inicio: str) -> list[str]:
     return orden
 
 
+#encuentra el camino dirigido minimo en saltos entre origen y destino usando BFS, TablaHash y Pila
 def reconstruir_camino(grafo: GrafoDirigido, origen: str, destino: str) -> list[str]:
-    #Encuentra un camino dirigido mínimo en saltos entre origen y destino
-    #Usa cola para BFS, TablaHash para almacenar predecesores y Pila para reconstruir el camino
-    #Retorna lista vacía si no existe camino dirigido
-
     if not grafo.contiene_nodo(origen):
         raise KeyError(f"El nodo origen '{origen}' no existe en el grafo.")
     if not grafo.contiene_nodo(destino):
         raise KeyError(f"El nodo destino '{destino}' no existe en el grafo.")
 
+    #si origen y destino son el mismo nodo, el camino es solo ese nodo
     if origen == destino:
         return [origen]
 
+    #predecesores guarda desde que nodo se llego por primera vez a cada vecino
     visitados: TablaHash[str, bool] = TablaHash()
     predecesores: TablaHash[str, str] = TablaHash()
     cola: Cola[str] = Cola()
@@ -77,6 +81,7 @@ def reconstruir_camino(grafo: GrafoDirigido, origen: str, destino: str) -> list[
     cola.encolar(origen)
     encontrado = False
 
+    #explora el grafo con BFS hasta dar con el nodo destino
     while not cola.esta_vacia():
         actual = cola.desencolar()
         if actual == destino:
@@ -89,10 +94,11 @@ def reconstruir_camino(grafo: GrafoDirigido, origen: str, destino: str) -> list[
                 predecesores.insertar(vecino, actual)
                 cola.encolar(vecino)
 
+    #si nunca se alcanzo el destino, no existe ruta dirigida y retorna lista vacia
     if not encontrado:
         return []
 
-    #Reconstrucción del camino de atrás hacia adelante usando nuestra Pila propia
+    #retrocede desde el destino hasta el origen usando predecesores y guarda los nodos en la pila
     pila_camino: Pila[str] = Pila()
     cursor: str | None = destino
     while cursor is not None:
@@ -101,6 +107,7 @@ def reconstruir_camino(grafo: GrafoDirigido, origen: str, destino: str) -> list[
             break
         cursor = predecesores.obtener(cursor)
 
+    #desapila los nodos para invertir el orden y dejar el camino de origen a destino
     camino: list[str] = []
     while not pila_camino.esta_vacia():
         camino.append(pila_camino.desapilar())

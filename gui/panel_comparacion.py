@@ -1,10 +1,4 @@
-"""Panel de comparación entre escenarios y reportes con gráficas Matplotlib.
-
-Conserva la tabla comparativa y el reporte textual, y añade tres sub-pestañas:
-1. Evolución por tubería (caudal, utilización o volumen acumulado).
-2. Comparativa temporal entre escenarios.
-3. Vista previa del reporte .txt.
-"""
+#panel de comparacion entre escenarios, graficas temporales en Matplotlib y exportacion de reportes
 
 from __future__ import annotations
 
@@ -27,15 +21,18 @@ from servicios.reportes import (
     generar_reporte_escenario,
 )
 
+#etiquetas exactas de las metricas disponibles en la sub-pestana de evolucion por tuberia
 MODO_CAUDAL = "Caudal transportado vs. Qmax (m³/s)"
 MODO_UTILIZACION = "Utilización (%)"
 MODO_VOLUMEN = "Volumen acumulado transportado (m³)"
 
+#etiquetas exactas de las metricas disponibles en la sub-pestana comparativa entre escenarios
 COMP_PTAR = "Descarga PTAR Punta Canoa (m³/s)"
 COMP_REBOSE = "Volumen rebosado acumulado (m³)"
 COMP_SOBRECARGA = "Tuberías en sobrecarga por minuto"
 COMP_TUBERIA = "Tubería seleccionada en todos los escenarios"
 
+#bandas horizontales de fondo usadas en la grafica de utilizacion segun la escala de colores oficial
 BANDAS_UTILIZACION = [
     (0.0, 25.0, ESCALA_COLORES[0][2]),
     (25.0, 50.0, ESCALA_COLORES[1][2]),
@@ -44,8 +41,8 @@ BANDAS_UTILIZACION = [
 ]
 
 
+#extrae letras y numero de un id como P10 para ordenar P1, P2, ..., P10 de forma natural y no alfabetica
 def _clave_natural(tuberia_id: str) -> tuple[Any, ...]:
-    """Ordena P1, P2, ..., P10 de forma natural (no alfabética)."""
     coincidencia = re.match(r"([A-Za-z]*)(\d+)(.*)", tuberia_id)
     if coincidencia is None:
         return (tuberia_id.lower(), 0, "")
@@ -56,22 +53,18 @@ def _clave_natural(tuberia_id: str) -> tuple[Any, ...]:
     )
 
 
+#convierte los minutos de inicio de cada intervalo en su minuto de cierre t_fin para alinear el eje X con la simulacion
 def _tiempos_fin_intervalo(
     tiempos_min: list[int],
     duracion_simulada_min: int | None = None,
 ) -> list[int]:
-    """Etiqueta cada intervalo con su minuto de cierre (t_fin).
-
-    ``res.tiempos_min`` guarda el inicio de cada intervalo (0, dt, 2dt, ...),
-    mientras que la pestaña de simulación muestra el cierre (t = dt, 2dt, ...).
-    Si la lista ya viene etiquetada con t_fin (primer valor > 0), se devuelve
-    intacta para evitar un doble corrimiento.
-    """
     if not tiempos_min:
         return []
+    #si ya viene desplazado con primer valor mayor que cero, se devuelve tal cual para no moverlo dos veces
     if tiempos_min[0] > 0:
         return list(tiempos_min)
 
+    #calcula el tamano del paso dt a partir de los dos primeros puntos o de la duracion simulada
     if len(tiempos_min) >= 2:
         dt = tiempos_min[1] - tiempos_min[0]
     elif duracion_simulada_min is not None and duracion_simulada_min > 0:
@@ -79,6 +72,7 @@ def _tiempos_fin_intervalo(
     else:
         dt = 1
 
+    #acota el cierre del ultimo intervalo a duracion_simulada_min por si el ultimo bloque fue parcial
     acotar = (
         duracion_simulada_min is not None
         and duracion_simulada_min > tiempos_min[-1]
@@ -93,12 +87,12 @@ def _tiempos_fin_intervalo(
     return t_fines
 
 
+#alinea una serie acumulada al cierre de cada intervalo y le antepone el origen 0, 0.0
 def _serie_acumulada_con_origen(
     tiempos_min: list[int],
     valores: list[float],
     duracion_simulada_min: int | None = None,
 ) -> tuple[list[int], list[float]]:
-    """Alinea una serie de volumen acumulado al final de cada intervalo (t_fin) y parte de (0, 0.0)."""
     if not tiempos_min or not valores:
         return ([], [])
 
@@ -108,9 +102,10 @@ def _serie_acumulada_con_origen(
     return (x_alineado, y_alineado)
 
 
+#pestana completa de comparacion, analisis grafico en Matplotlib y exportacion de resultados
 class PanelComparacion(ttk.Frame):
-    """Permite ejecutar, comparar y graficar los escenarios de precipitación."""
 
+    #inicializa estado interno, variables de los combos y construye toda la interfaz del panel
     def __init__(
         self,
         parent: tk.Misc,
@@ -126,6 +121,7 @@ class PanelComparacion(ttk.Frame):
         self._fig_tuberia: Figure | None = None
         self._fig_comparativa: Figure | None = None
 
+        #variables de Tkinter enlazadas a los selectores y casillas de las graficas
         self._var_escenario = tk.StringVar()
         self._var_tuberia = tk.StringVar()
         self._var_metrica = tk.StringVar(value=MODO_CAUDAL)
@@ -136,7 +132,7 @@ class PanelComparacion(ttk.Frame):
         self._dibujar_tuberia()
         self._dibujar_comparativa()
 
-    # ------------------------------------------------------------------ UI
+    #arma la barra de botones superior, la tabla comparativa y el notebook con las tres sub-pestanas
     def _construir_ui(self) -> None:
         barra = ttk.Frame(self)
         barra.pack(fill=tk.X, pady=(0, 6))
@@ -166,6 +162,7 @@ class PanelComparacion(ttk.Frame):
         self._construir_tab_comparativa()
         self._construir_tab_reporte()
 
+    #crea la tabla resumen superior donde se listan los escenarios ordenados por exigencia hidraulica
     def _construir_tabla(self) -> None:
         marco = ttk.Frame(self)
         marco.pack(fill=tk.X, pady=(0, 6))
@@ -197,6 +194,7 @@ class PanelComparacion(ttk.Frame):
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tabla.bind("<<TreeviewSelect>>", self._on_tabla_select)
 
+    #incrusta una figura de Matplotlib con su barra de zoom y navegacion dentro de un contenedor Tkinter
     def _crear_figura(self, contenedor: tk.Misc) -> tuple[Figure, Any, FigureCanvasTkAgg]:
         figura = Figure(figsize=(6.6, 3.4), dpi=100)
         ejes = figura.add_subplot(111)
@@ -207,6 +205,7 @@ class PanelComparacion(ttk.Frame):
         lienzo.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         return figura, ejes, lienzo
 
+    #construye la sub-pestana 1 para graficar caudal, utilizacion o volumen acumulado de una tuberia
     def _construir_tab_tuberia(self) -> None:
         pestana = ttk.Frame(self._notebook, padding=6)
         self._notebook.add(pestana, text="Evolución por Tubería")
@@ -258,6 +257,7 @@ class PanelComparacion(ttk.Frame):
         marco_figura.pack(fill=tk.BOTH, expand=True)
         self._fig_tuberia, self._ax_tuberia, self._canvas_tuberia = self._crear_figura(marco_figura)
 
+    #construye la sub-pestana 2 para superponer las curvas temporales de todos los escenarios
     def _construir_tab_comparativa(self) -> None:
         pestana = ttk.Frame(self._notebook, padding=6)
         self._notebook.add(pestana, text="Comparativa entre Escenarios")
@@ -280,6 +280,7 @@ class PanelComparacion(ttk.Frame):
         marco_figura.pack(fill=tk.BOTH, expand=True)
         self._fig_comparativa, self._ax_comparativa, self._canvas_comparativa = self._crear_figura(marco_figura)
 
+    #construye la sub-pestana 3 con el visor de solo lectura del reporte textual
     def _construir_tab_reporte(self) -> None:
         pestana = ttk.Frame(self._notebook, padding=6)
         self._notebook.add(pestana, text="Vista previa del reporte (.txt)")
@@ -297,9 +298,8 @@ class PanelComparacion(ttk.Frame):
         self.texto.pack(fill=tk.BOTH, expand=True)
         self.texto.configure(state=tk.DISABLED)
 
-    # ------------------------------------------------------------- datos
+    #registra el escenario recien simulado en la pestana principal para poder graficarlo de inmediato
     def registrar_escenario_actual(self, resumen: ResumenEscenario) -> None:
-        """Hace visible el escenario recién simulado en la pestaña principal."""
         self._resumenes[resumen.escenario_id] = resumen
         if resumen.escenario_id not in self._ids_orden:
             self._ids_orden.append(resumen.escenario_id)
@@ -307,6 +307,7 @@ class PanelComparacion(ttk.Frame):
         self._var_escenario.set(self._etiqueta_escenario(resumen.escenario_id))
         self._refrescar_controles(seleccionar_tuberia=resumen.tuberia_mas_critica)
 
+        #si aun no hay un reporte comparativo completo, muestra el reporte individual de este escenario
         if not self._reporte_es_comparativo:
             self._ultimo_reporte = generar_reporte_escenario(resumen)
             self._mostrar_texto(self._ultimo_reporte)
@@ -314,6 +315,7 @@ class PanelComparacion(ttk.Frame):
         self._dibujar_tuberia()
         self._dibujar_comparativa()
 
+    #dispara la simulacion de todos los escenarios, ordena resultados y actualiza tabla, reporte y graficas
     def ejecutar_comparacion(self) -> None:
         try:
             resumenes = self._on_comparar_todos()
@@ -324,6 +326,7 @@ class PanelComparacion(ttk.Frame):
             messagebox.showinfo("Comparación", "No hay escenarios cargados para comparar.")
             return
 
+        #ordena los escenarios de mayor a menor exigencia usando nuestro MergeSort propio
         ordenados = comparar_escenarios(resumenes)
         self._resumenes = {r.escenario_id: r for r in ordenados}
         self._ids_orden = [r.escenario_id for r in ordenados]
@@ -332,6 +335,7 @@ class PanelComparacion(ttk.Frame):
         self._var_escenario.set(self._etiqueta_escenario(self._ids_orden[0]))
         self._refrescar_controles(seleccionar_tuberia=ordenados[0].tuberia_mas_critica)
 
+        #arma el reporte consolidado combinando la tabla comparativa y el detalle de cada escenario
         bloques = [generar_reporte_comparativo(ordenados), ""]
         for r in ordenados:
             bloques.append(generar_reporte_escenario(r, top_n=10))
@@ -343,6 +347,7 @@ class PanelComparacion(ttk.Frame):
         self._dibujar_tuberia()
         self._dibujar_comparativa()
 
+    #limpia la tabla comparativa y la rellena con una fila por cada escenario ordenado
     def _poblar_tabla(self, resumenes: list[ResumenEscenario]) -> None:
         self.tabla.delete(*self.tabla.get_children())
         for r in resumenes:
@@ -365,12 +370,14 @@ class PanelComparacion(ttk.Frame):
             self.tabla.selection_set(primero)
             self.tabla.focus(primero)
 
+    #formatea la etiqueta visible de un escenario en el combo combinando su id y nombre
     def _etiqueta_escenario(self, escenario_id: str) -> str:
         resumen = self._resumenes.get(escenario_id)
         if resumen is None:
             return escenario_id
         return f"{escenario_id} — {resumen.nombre_escenario}"
 
+    #extrae el id del escenario actualmente seleccionado en el combobox
     def _id_escenario_actual(self) -> str | None:
         texto = self._var_escenario.get()
         if " — " in texto:
@@ -379,12 +386,14 @@ class PanelComparacion(ttk.Frame):
             return texto
         return self._ids_orden[0] if self._ids_orden else None
 
+    #retorna el objeto ResumenEscenario que corresponde al escenario elegido actualmente
     def _resumen_actual(self) -> ResumenEscenario | None:
         escenario_id = self._id_escenario_actual()
         if escenario_id is None:
             return None
         return self._resumenes.get(escenario_id)
 
+    #actualiza las opciones de los combos de escenario y tuberia manteniendo una seleccion valida
     def _refrescar_controles(self, seleccionar_tuberia: str | None = None) -> None:
         etiquetas = [self._etiqueta_escenario(eid) for eid in self._ids_orden]
         self._combo_escenario["values"] = etiquetas
@@ -406,7 +415,7 @@ class PanelComparacion(ttk.Frame):
             )
         self._var_tuberia.set(candidata)
 
-    # ----------------------------------------------------------- eventos
+    #al hacer clic en una fila de la tabla, sincroniza el escenario elegido y redibuja las graficas
     def _on_tabla_select(self, _event: tk.Event) -> None:
         seleccion = self.tabla.selection()
         if not seleccion:
@@ -419,16 +428,19 @@ class PanelComparacion(ttk.Frame):
         self._dibujar_tuberia()
         self._dibujar_comparativa()
 
+    #responde al cambio del combobox de escenario refrescando tuberias y redibujando graficas
     def _on_escenario_cambia(self) -> None:
         self._refrescar_controles()
         self._dibujar_tuberia()
         self._dibujar_comparativa()
 
+    #responde al cambio de tuberia y tambien redibuja la comparativa si esta mostrando esa tuberia
     def _on_tuberia_cambia(self) -> None:
         self._dibujar_tuberia()
         if self._var_metrica_comp.get() == COMP_TUBERIA:
             self._dibujar_comparativa()
 
+    #selecciona automaticamente en el combo la tuberia mas critica del escenario activo
     def _seleccionar_tuberia_critica(self) -> None:
         resumen = self._resumen_actual()
         if resumen is None or resumen.tuberia_mas_critica not in resumen.series_tuberias:
@@ -436,7 +448,7 @@ class PanelComparacion(ttk.Frame):
         self._var_tuberia.set(resumen.tuberia_mas_critica)
         self._on_tuberia_cambia()
 
-    # ----------------------------------------------------------- gráficas
+    #muestra un texto centrado cuando todavia no hay datos para graficar en los ejes
     @staticmethod
     def _dibujar_placeholder(ejes: Any, mensaje: str) -> None:
         ejes.set_axis_off()
@@ -446,10 +458,12 @@ class PanelComparacion(ttk.Frame):
             color="#666666", fontsize=10, wrap=True,
         )
 
+    #extrae de forma segura una lista de valores desde el diccionario de series de una tuberia
     def _datos_serie(self, serie: dict[str, object], clave: str) -> list[Any]:
         datos = serie.get(clave)
         return list(datos) if isinstance(datos, list) else []
 
+    #renderiza la grafica de evolucion temporal de la tuberia seleccionada y su linea resumen inferior
     def _dibujar_tuberia(self) -> None:
         figura = self._fig_tuberia
         ejes = self._ax_tuberia
@@ -474,6 +488,7 @@ class PanelComparacion(ttk.Frame):
             self._lbl_resumen_tuberia.configure(text="Sin datos para la tubería seleccionada.")
             return
 
+        #extrae los tiempos alineados al cierre de intervalo y las series de la tuberia
         ejes.set_axis_on()
         tiempos = list(resumen.tiempos_min)
         x_fin = _tiempos_fin_intervalo(tiempos, resumen.duracion_simulada_min)
@@ -484,6 +499,7 @@ class PanelComparacion(ttk.Frame):
         sobrecarga = [bool(v) for v in self._datos_serie(serie, "sobrecarga")]
         qmax = float(serie.get("qmax", 0.0))
 
+        #grafica segun la metrica elegida: utilizacion con bandas, volumen acumulado o caudal vs Qmax
         modo = self._var_metrica.get()
         if modo == MODO_UTILIZACION:
             for limite_inferior, limite_superior, color in BANDAS_UTILIZACION:
@@ -522,6 +538,7 @@ class PanelComparacion(ttk.Frame):
         figura.subplots_adjust(left=0.10, right=0.98, top=0.90, bottom=0.16)
         lienzo.draw_idle()
 
+        #calcula y muestra en la barra inferior primera llegada, pico, volumen total y pasos en sobrecarga
         pico = max(q_trans) if q_trans else 0.0
         indice_pico = q_trans.index(pico) if q_trans else 0
         minuto_pico = x_fin[indice_pico] if x_fin else 0
@@ -541,6 +558,7 @@ class PanelComparacion(ttk.Frame):
             )
         )
 
+    #dibuja puntos vino tinto sobre los instantes donde la tuberia estuvo en sobrecarga
     @staticmethod
     def _marcar_sobrecarga(
         ejes: Any,
@@ -556,6 +574,7 @@ class PanelComparacion(ttk.Frame):
                 label="Sobrecarga",
             )
 
+    #renderiza la grafica comparativa superponiendo la curva de cada escenario cargado
     def _dibujar_comparativa(self) -> None:
         figura = self._fig_comparativa
         ejes = self._ax_comparativa
@@ -569,6 +588,7 @@ class PanelComparacion(ttk.Frame):
             lienzo.draw_idle()
             return
 
+        #define etiqueta del eje Y y titulo segun la metrica comparativa elegida
         metrica = self._var_metrica_comp.get()
         if metrica == COMP_REBOSE:
             ylabel = "Volumen rebosado (m³)"
@@ -583,6 +603,7 @@ class PanelComparacion(ttk.Frame):
             ylabel = "Caudal (m³/s)"
             titulo = "Descarga PTAR Punta Canoa vs. Tiempo (min)"
 
+        #recorre cada escenario y traza su curva temporal con eje X alineado al cierre de intervalo
         trazado = False
         for escenario_id in self._ids_orden:
             resumen = self._resumenes[escenario_id]
@@ -603,6 +624,7 @@ class PanelComparacion(ttk.Frame):
 
             if len(valores) != len(resumen.tiempos_min):
                 continue
+            #el rebose acumulado parte de 0, 0.0; las demas metricas usan directamente t_fin
             if metrica == COMP_REBOSE:
                 x_plot, y_plot = _serie_acumulada_con_origen(
                     resumen.tiempos_min,
@@ -638,13 +660,14 @@ class PanelComparacion(ttk.Frame):
         figura.subplots_adjust(left=0.10, right=0.98, top=0.90, bottom=0.16)
         lienzo.draw_idle()
 
-    # --------------------------------------------------------- exportación
+    #reemplaza el contenido del cuadro de texto de la vista previa del reporte manteniendolo solo lectura
     def _mostrar_texto(self, contenido: str) -> None:
         self.texto.configure(state=tk.NORMAL)
         self.texto.delete("1.0", tk.END)
         self.texto.insert("1.0", contenido)
         self.texto.configure(state=tk.DISABLED)
 
+    #abre el dialogo de guardado y exporta el ultimo reporte generado a un archivo .txt
     def _exportar_reporte(self) -> None:
         if not self._ultimo_reporte:
             messagebox.showwarning("Exportar", "Primero ejecuta la comparación para generar el reporte.")
@@ -660,6 +683,7 @@ class PanelComparacion(ttk.Frame):
         exportar_reporte_archivo(self._ultimo_reporte, Path(ruta))
         messagebox.showinfo("Exportar", f"Reporte guardado en:\n{ruta}")
 
+    #identifica la sub-pestana activa y exporta su figura de Matplotlib como imagen .png
     def _exportar_grafica(self) -> None:
         indice = self._notebook.index(self._notebook.select())
         if indice == 0:

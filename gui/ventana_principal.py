@@ -1,5 +1,3 @@
-"""Ventana principal de la aplicación de simulación de alcantarillado (Tkinter)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -265,7 +263,7 @@ class VentanaPrincipal(tk.Tk):
                 velocidad_referencia_ms=VELOCIDAD_REFERENCIA_M_S,
                 regla_distribucion=self._reglas_distribucion.get(self._var_regla.get(), "proporcional_capacidad"),
             )
-            #Ejecuta la simulacion hasta la duracion total; la lluvia puede cesar antes
+            #Ejecuta la simulacion hasta la duracion total, la lluvia puede cesar antes
             sim.ejecutar(
                 escenario,
                 duracion_min=duracion,

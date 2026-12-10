@@ -1,5 +1,3 @@
-"""Clasificación de tuberías críticas, comparación de escenarios y reportes (RF10–RF12)."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,12 +10,13 @@ from estructuras.tabla_hash import TablaHash
 from modelos.escenario import EscenarioLluvia
 from modelos.estado_simulacion import EstadoInstante, EstadoTuberia
 
+#tipo generico usado por el algoritmo de ordenamiento propio MergeSort
 T = TypeVar("T")
 
 
+#guarda el resumen consolidado de una tuberia a lo largo de todo un escenario
 @dataclass
 class ResumenTuberiaCritica:
-    """Resumen consolidado del comportamiento de una tubería a lo largo de un escenario."""
 
     tuberia_id: str
     utilizacion_max_pct: float
@@ -29,19 +28,20 @@ class ResumenTuberiaCritica:
     pasos_en_sobrecarga: int
     estado_maximo: str
 
+    #indica si la tuberia supero su capacidad maxima en al menos un paso
     @property
     def estuvo_sobrecargada(self) -> bool:
         return self.pasos_en_sobrecarga > 0
 
+    #alias de exceso_pico_m3s para consultar el pico de deficit de la tuberia
     @property
     def deficit_pico_m3s(self) -> float:
-        """Alias de ``exceso_pico_m3s``."""
         return self.exceso_pico_m3s
 
 
+#guarda las metricas globales, series temporales para graficas y ranking de criticas de un escenario
 @dataclass
 class ResumenEscenario:
-    """Métricas consolidadas de un escenario completo hasta la PTAR Punta Canoa."""
 
     escenario_id: str
     nombre_escenario: str
@@ -56,7 +56,7 @@ class ResumenEscenario:
     volumen_almacenado_max_m3: float
     volumen_rebosado_m3: float
     volumen_empozado_max_m3: float = 0.0
-    # Series temporales para las gráficas interactivas (RF11/RF12).
+    #series temporales que consume el panel de graficas en Matplotlib
     tiempos_min: list[int] = field(default_factory=list)
     duracion_simulada_min: int = 0
     duracion_lluvia_min: int | None = None
@@ -67,19 +67,18 @@ class ResumenEscenario:
     tuberias_criticas: list[ResumenTuberiaCritica] = field(default_factory=list)
 
 
+#implementacion propia de MergeSort en orden descendente usando una funcion clave para comparar elementos
 def _mergesort_desc(items: list[T], clave: Callable[[T], Any]) -> list[T]:
-    """Implementación propia de MergeSort O(n log n) en orden descendente.
-
-    ``clave`` puede devolver un número o una tupla; en ambos casos Python
-    compara correctamente.
-    """
+    #caso base: una lista de 0 o 1 elemento ya esta ordenada
     if len(items) <= 1:
         return list(items)
 
+    #divide la lista en dos mitades y ordena cada mitad recursivamente
     mitad = len(items) // 2
     izquierda = _mergesort_desc(items[:mitad], clave)
     derecha = _mergesort_desc(items[mitad:], clave)
 
+    #mezcla ambas mitades colocando siempre primero el elemento con clave mayor
     resultado: list[T] = []
     i = j = 0
     while i < len(izquierda) and j < len(derecha):
@@ -89,18 +88,15 @@ def _mergesort_desc(items: list[T], clave: Callable[[T], Any]) -> list[T]:
         else:
             resultado.append(derecha[j])
             j += 1
+    #agrega los elementos restantes de la mitad que no termino
     resultado.extend(izquierda[i:])
     resultado.extend(derecha[j:])
     return resultado
 
 
+#define el criterio para ordenar tuberias por criticidad: uso porcentual, exceso y relacion demanda sobre capacidad
 def _clave_criticidad(estado: EstadoTuberia) -> tuple[float, float, float]:
-    """Criterio de orden: utilización, exceso y relación demanda/capacidad.
-
-    El tercer componente desempata tuberías saturadas al 100 %: la que recibe
-    una demanda relativa mayor es más crítica, sin depender de acumulaciones
-    artificiales de minutos anteriores.
-    """
+    #el tercer valor desempata tuberias al 100 por ciento priorizando la que recibe mayor demanda relativa
     relacion = (
         estado.caudal_demanda_m3s / estado.capacidad_max_m3s
         if estado.capacidad_max_m3s > 0
@@ -109,31 +105,34 @@ def _clave_criticidad(estado: EstadoTuberia) -> tuple[float, float, float]:
     return (estado.utilizacion_pct, estado.exceso_m3s, relacion)
 
 
+#ordena las tuberias de un instante concreto de mayor a menor criticidad usando MergeSort propio
 def identificar_tuberias_criticas(
     estado: EstadoInstante,
     top_n: int | None = 10,
     solo_sobrecargadas: bool = False,
 ) -> list[EstadoTuberia]:
-    """Clasifica tuberías en un instante t de mayor a menor criticidad (RF10)."""
     candidatas = list(estado.estados_tuberias.values())
+    #si se pide solo sobrecargadas, filtra unicamente las que tienen demanda mayor a Qmax
     if solo_sobrecargadas:
         candidatas = [e for e in candidatas if e.en_sobrecarga]
 
     ordenadas = _mergesort_desc(candidatas, _clave_criticidad)
+    #si se indico un limite top_n, devuelve solo las primeras posiciones
     if top_n is not None:
         return ordenadas[:top_n]
     return ordenadas
 
 
+#recorre toda la ListaEnlazada del historial para consolidar metricas, series de graficas y ranking del escenario
 def analizar_escenario(
     escenario: EscenarioLluvia,
     historial: ListaEnlazada[EstadoInstante],
     duracion_lluvia_min: int | None = None,
 ) -> ResumenEscenario:
-    """Consolida métricas globales, tuberías críticas y descarga a PTAR para un escenario."""
     if historial.esta_vacia():
         raise ValueError("El historial de simulación está vacío.")
 
+    #tabla hash propia para ir acumulando los picos de cada tuberia en O1
     acumulado: TablaHash[str, ResumenTuberiaCritica] = TablaHash()
     caudal_pico_ptar = 0.0
     minuto_pico_ptar = 0
@@ -141,6 +140,7 @@ def analizar_escenario(
     vol_empozado_max = 0.0
     ultimo_estado: EstadoInstante | None = None
 
+    #listas donde se guardan las series temporales para las graficas comparativas
     tiempos_min: list[int] = []
     serie_q_ptar: list[float] = []
     serie_rebose_acum: list[float] = []
@@ -148,10 +148,11 @@ def analizar_escenario(
     series_tuberias: dict[str, dict[str, object]] = {}
     duracion_total_min = 0.0
 
+    #recorre cada foto guardada en la ListaEnlazada del historial
     for estado in historial:
         ultimo_estado = estado
 
-        # Series temporales globales del escenario.
+        #calcula la duracion real de este paso y actualiza las series globales del escenario
         dt_min = float(getattr(estado, "dt_min", 0.0))
         if dt_min <= 0.0:
             dt_min = float(escenario.intervalo_min)
@@ -161,6 +162,7 @@ def analizar_escenario(
         serie_rebose_acum.append(estado.volumen_rebosado_m3)
         sobrecarga_instante = 0
 
+        #actualiza los maximos globales de descarga en PTAR, almacenamiento en pozos y empozado
         if estado.caudal_descarga_ptar_m3s > caudal_pico_ptar:
             caudal_pico_ptar = estado.caudal_descarga_ptar_m3s
             minuto_pico_ptar = estado.tiempo_min
@@ -169,11 +171,12 @@ def analizar_escenario(
         if estado.volumen_empozado_m3 > vol_empozado_max:
             vol_empozado_max = estado.volumen_empozado_m3
 
+        #recorre el estado de cada tuberia en este minuto
         for tid, est_t in estado.estados_tuberias.items():
             if est_t.en_sobrecarga:
                 sobrecarga_instante += 1
 
-            # Series temporales por tubería (para la pestaña "Evolución por Tubería").
+            #crea el diccionario de series individuales de la tuberia la primera vez que aparece
             serie = series_tuberias.get(tid)
             if serie is None:
                 serie = {
@@ -196,15 +199,19 @@ def analizar_escenario(
             assert isinstance(utilizacion, list) and isinstance(sobrecarga, list)
             assert isinstance(vol_acum, list)
 
+            #agrega los valores de este paso a las series temporales de la tuberia
             q_trans.append(est_t.caudal_m3s)
             q_dem.append(est_t.caudal_demanda_m3s)
             utilizacion.append(est_t.utilizacion_pct)
             sobrecarga.append(est_t.en_sobrecarga)
+            #acumula el volumen transportado multiplicando el caudal del paso por su duracion en segundos
             volumen_previo = vol_acum[-1] if vol_acum else 0.0
             vol_acum.append(volumen_previo + est_t.caudal_m3s * dt_min * 60.0)
+            #registra el primer minuto en que llego agua a esta tuberia
             if serie["minuto_primera_llegada"] is None and est_t.caudal_m3s > 0.0:
                 serie["minuto_primera_llegada"] = estado.tiempo_min
 
+            #actualiza el resumen de picos y pasos en sobrecarga de esta tuberia dentro de la TablaHash
             prev = acumulado.obtener(tid)
             _, nombre_estado = obtener_color_y_estado(est_t.utilizacion_pct, est_t.en_sobrecarga)
             if prev is None:
@@ -235,8 +242,10 @@ def analizar_escenario(
                     prev.minuto_pico = estado.tiempo_min
                     prev.estado_maximo = nombre_estado
 
+        #guarda cuantas tuberias estuvieron sobrecargadas en este minuto
         serie_sobrecargadas.append(sobrecarga_instante)
 
+    #ordena todas las tuberias de la mas critica a la menos critica con MergeSort propio
     assert ultimo_estado is not None
     criticas_ordenadas = _mergesort_desc(
         acumulado.valores(),
@@ -246,6 +255,7 @@ def analizar_escenario(
     mas_critica = criticas_ordenadas[0].tuberia_id if criticas_ordenadas else "N/A"
     util_max_global = criticas_ordenadas[0].utilizacion_max_pct if criticas_ordenadas else 0.0
 
+    #arma y retorna el ResumenEscenario completo
     return ResumenEscenario(
         escenario_id=escenario.id,
         nombre_escenario=escenario.nombre,
@@ -271,8 +281,8 @@ def analizar_escenario(
     )
 
 
+#ordena una lista de escenarios de mayor a menor exigencia hidraulica usando MergeSort propio
 def comparar_escenarios(resumenes: list[ResumenEscenario]) -> list[ResumenEscenario]:
-    """Ordena los escenarios de mayor a menor exigencia hidráulica (RF11)."""
     return _mergesort_desc(
         resumenes,
         lambda r: (
@@ -283,8 +293,8 @@ def comparar_escenarios(resumenes: list[ResumenEscenario]) -> list[ResumenEscena
     )
 
 
+#construye el texto formateado del reporte detallado de un solo escenario
 def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str:
-    """Genera un reporte textual detallado de un escenario (RF12)."""
     duracion_reportada = resumen.duracion_simulada_min or resumen.duracion_min
     lineas = [
         f"=== REPORTE DE SIMULACIÓN: {resumen.nombre_escenario} ({resumen.escenario_id}) ===",
@@ -302,6 +312,7 @@ def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str
         f"{'Tubería':<10} {'Uso Máx (%)':>12} {'Q Trans':>10} {'Q Dem':>10} {'Exceso':>10} {'Qmax':>10} {'Min':>6} {'Pasos sob.':>11}  Estado",
         "-" * 108,
     ]
+    #si la lluvia termino antes que la simulacion, inserta una linea informando el tiempo de lluvia
     if (
         resumen.duracion_lluvia_min is not None
         and resumen.duracion_lluvia_min < duracion_reportada
@@ -311,6 +322,7 @@ def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str
             f"Duración de la lluvia: {resumen.duracion_lluvia_min} min "
             f"(el resto de la simulación es drenaje de la red)",
         )
+    #agrega una fila por cada tuberia dentro del top solicitado
     for item in resumen.tuberias_criticas[:top_n]:
         lineas.append(
             f"{item.tuberia_id:<10} {item.utilizacion_max_pct:>11.2f}% {item.caudal_pico_m3s:>10.4f} "
@@ -320,8 +332,8 @@ def generar_reporte_escenario(resumen: ResumenEscenario, top_n: int = 10) -> str
     return "\n".join(lineas)
 
 
+#construye una tabla de texto comparando todos los escenarios ordenados por exigencia
 def generar_reporte_comparativo(resumenes: list[ResumenEscenario]) -> str:
-    """Genera una tabla comparativa entre múltiples escenarios de lluvia (RF11, RF12)."""
     ordenados = comparar_escenarios(resumenes)
     lineas = [
         "=== COMPARACIÓN DE ESCENARIOS DE PRECIPITACIÓN ===",
@@ -334,6 +346,7 @@ def generar_reporte_comparativo(resumenes: list[ResumenEscenario]) -> str:
             f"{r.cantidad_tuberias_sobrecargadas:>11d} {r.caudal_pico_ptar_m3s:>13.4f} "
             f"{r.volumen_descargado_ptar_m3:>15.2f} {r.volumen_rebosado_m3:>13.2f}"
         )
+    #destaca al final cual fue el escenario mas exigente para la red
     if ordenados:
         lineas.append("")
         lineas.append(
@@ -345,8 +358,8 @@ def generar_reporte_comparativo(resumenes: list[ResumenEscenario]) -> str:
     return "\n".join(lineas)
 
 
+#crea la carpeta destino si no existe, guarda el reporte en formato UTF-8 y retorna la ruta
 def exportar_reporte_archivo(contenido: str, ruta_destino: Path) -> Path:
-    """Guarda el reporte generado en disco (UTF-8) y retorna la ruta."""
     ruta_destino.parent.mkdir(parents=True, exist_ok=True)
     ruta_destino.write_text(contenido, encoding="utf-8")
     return ruta_destino

@@ -20,64 +20,55 @@ from modelos.estado_simulacion import EstadoInstante, EstadoTuberia
 from modelos.nodo_red import NodoRed, TipoNodo
 from modelos.tuberia import Tuberia
 
-# Tolerancia para decidir si una posición de la Cola contiene agua.
+#tolerancia minima para decidir si una posicion de la Cola tiene agua
 EPS_TRANSITO = 1e-9
 
 
+#calcula el caudal de lluvia con el metodo racional Q = 0.00278 * C * I * A en m3/s
 def calcular_caudal_racional(coef_c: float, intensidad_mm_h: float, area_ha: float) -> float:
-    """Método racional (Sección 5.2): Q = 0.00278 * C * I * A (m³/s)."""
     return 0.00278 * coef_c * intensidad_mm_h * area_ha
 
 
+#calcula el porcentaje de uso de la capacidad de una tuberia respecto a su Qmax
 def calcular_porcentaje_utilizacion(caudal_m3s: float, capacidad_max_m3s: float) -> float:
-    """Porcentaje de utilización (Sección 5.5): O_i(t) = (Q_i(t) / Qmax_i) * 100.
-
-    Debe invocarse con el caudal transportado; el llamador acota el resultado a
-    [0, 100]. Se mantiene como función pura para poder probar la fórmula.
-    """
     if capacidad_max_m3s <= 0:
         raise ValueError("La capacidad máxima de la tubería debe ser mayor a 0.")
     return (caudal_m3s / capacidad_max_m3s) * 100.0
 
 
+#calcula cuantos pasos discretos tarda el agua en recorrer una tuberia segun t = L / V
 def calcular_pasos_transito(
     longitud_m: float,
     velocidad_ms: float,
     intervalo_min: int,
 ) -> int:
-    """Calcula pasos discretos de tránsito a partir de t_i = L_i / V_i.
-
-    Se usa ``ceil`` (mínimo 1 paso) para que ninguna tubería llegue antes de su
-    tiempo físico de recorrido.
-    """
     if velocidad_ms <= 0:
         raise ValueError("La velocidad de referencia debe ser mayor a 0.")
     if intervalo_min <= 0:
         raise ValueError("El intervalo temporal debe ser mayor a 0.")
+    #convierte el recorrido a segundos y redondea hacia arriba con minimo 1 paso
     tiempo_seg = longitud_m / velocidad_ms
     dt_seg = intervalo_min * 60.0
     return max(1, math.ceil(tiempo_seg / dt_seg - 1e-9))
 
 
+#calcula la intensidad promedio de un perfil variable de lluvia entre inicio_min y fin_min
 def intensidad_media_perfil(
     perfil: list[float],
     inicio_min: float,
     fin_min: float,
 ) -> float:
-    """Promedio de intensidad del perfil minuto a minuto en [inicio, fin).
-
-    Remuestrea por solape temporal: si el intervalo cae a mitad de un minuto,
-    pondera la fracción correspondiente. Fuera del perfil devuelve 0.0.
-    """
     if not perfil or fin_min <= inicio_min:
         return 0.0
 
+    #determina el rango de minutos del perfil que se solapan con el intervalo pedido
     n = len(perfil)
     indice_inicio = max(0, int(math.floor(inicio_min)))
     indice_fin = min(n, int(math.ceil(fin_min)))
     if indice_inicio >= indice_fin:
         return 0.0
 
+    #pondera cada minuto del perfil segun la fraccion de tiempo que cae dentro del intervalo
     acumulado = 0.0
     peso_total = 0.0
     for indice in range(indice_inicio, indice_fin):
@@ -91,11 +82,13 @@ def intensidad_media_perfil(
     return acumulado / peso_total
 
 
+#motor que ejecuta la simulacion temporal discreta del flujo en el grafo dirigido
 class SimuladorRed:
-    """Ejecuta la simulación discreta del transporte de agua en el grafo dirigido."""
 
+    #reglas permitidas para repartir agua cuando un nodo tiene varias tuberias salientes
     REGLAS_VALIDAS = ("proporcional_capacidad", "equitativa")
 
+    #inicializa el simulador validando la regla de distribucion, velocidad y capacidad de pozo
     def __init__(
         self,
         grafo: GrafoDirigido,
@@ -108,6 +101,7 @@ class SimuladorRed:
         if velocidad_referencia_ms <= 0:
             raise ValueError("La velocidad de referencia debe ser mayor a 0.")
 
+        #si no se indica una capacidad fija, usa el valor general definido en config
         capacidad = (
             CAPACIDAD_ALMACENAMIENTO_POZO_M3
             if capacidad_almacenamiento_m3 is None
@@ -119,40 +113,42 @@ class SimuladorRed:
         self.grafo = grafo
         self.velocidad_referencia_ms = velocidad_referencia_ms
         self.regla_distribucion = regla_distribucion
-        # Compatibilidad: si se pasa ``capacidad_almacenamiento_m3`` se usa para
-        # todos los nodos y se desactiva el empozado retornable (modelo previo).
+        #si se pasa capacidad_almacenamiento_m3 manualmente, se aplica a todos los nodos y se desactiva el empozado
         self._capacidad_pozo_override = capacidad_almacenamiento_m3
         self.capacidad_almacenamiento_m3 = capacidad
+        #lista enlazada propia donde se guarda el historial de estados minuto a minuto
         self.historial: ListaEnlazada[EstadoInstante] = ListaEnlazada()
 
+    #devuelve el tope del recipiente 1 segun si el nodo es fuente o pozo de inspeccion
     def _capacidad_pozo(self, nodo: NodoRed) -> float:
-        """Volumen útil del pozo (recipiente 1) según el tipo de nodo."""
         if self._capacidad_pozo_override is not None:
             return self.capacidad_almacenamiento_m3
         if nodo.tipo == TipoNodo.SOURCE:
             return CAPACIDAD_POZO_FUENTE_M3
         return CAPACIDAD_POZO_INSPECCION_M3
 
+    #devuelve el tope del recipiente 2 de empozado retornable en calle segun el tipo de nodo
     def _capacidad_empozado(self, nodo: NodoRed) -> float:
-        """Tope del charco retornable en calle (recipiente 2)."""
         if self._capacidad_pozo_override is not None:
             return 0.0
         if nodo.tipo == TipoNodo.SOURCE:
             return CAPACIDAD_EMPOZADO_FUENTE_M3
         return CAPACIDAD_EMPOZADO_INSPECCION_M3
 
+    #crea una Cola FIFO vacia por cada tuberia con tantas posiciones como pasos tarde el agua en cruzarla
     def _inicializar_colas_transito(
         self,
         intervalo_min: int,
     ) -> tuple[TablaHash[str, Cola[float]], TablaHash[str, float]]:
-        """Crea una Cola de tránsito por cada tubería inicializada en 0.0 m³."""
         colas: TablaHash[str, Cola[float]] = TablaHash()
         volumen_en_cola: TablaHash[str, float] = TablaHash()
 
         for tuberia in self.grafo.obtener_todas_las_aristas():
             assert isinstance(tuberia, Tuberia)
+            #usa la velocidad propia de la tuberia si existe, o la velocidad general de referencia
             vel = tuberia.velocidad_ref_ms if tuberia.velocidad_ref_ms is not None else self.velocidad_referencia_ms
             pasos = calcular_pasos_transito(tuberia.longitud_m, vel, intervalo_min)
+            #llena la cola inicial con ceros porque al principio todas las tuberias estan secas
             cola_tuberia: Cola[float] = Cola()
             for _ in range(pasos):
                 cola_tuberia.encolar(0.0)
@@ -161,28 +157,24 @@ class SimuladorRed:
 
         return colas, volumen_en_cola
 
+    #reparte el volumen entrante de un nodo entre sus tuberias salientes segun la regla elegida
     def _distribuir_volumen(self, volumen_disponible: float, salientes: list[Tuberia]) -> list[float]:
-        """Reparte el volumen instantáneo disponible entre las tuberías salientes."""
         if not salientes or volumen_disponible <= 0.0:
             return [0.0 for _ in salientes]
 
+        #en modo equitativa divide el agua en partes iguales
         if self.regla_distribucion == "equitativa":
             fraccion = 1.0 / len(salientes)
             return [volumen_disponible * fraccion for _ in salientes]
 
-        # Por defecto: proporcional a la capacidad máxima Qmax de cada tubería saliente
+        #por defecto reparte proporcionalmente al Qmax de cada tuberia saliente
         suma_qmax = sum(t.capacidad_max_m3s for t in salientes)
         return [volumen_disponible * (t.capacidad_max_m3s / suma_qmax) for t in salientes]
 
+    #calcula que fraccion del tubo ha recorrido el frente de agua entre 0 y 1 leyendo la Cola sin vaciarla
     def _progreso_frente(self, cola: Cola[float], vol_salido: float) -> float:
-        """Fracción del recorrido cubierta por el frente de agua (0.0 a 1.0).
-
-        La Cola de tránsito almacena los volúmenes desde el frente (índice 0,
-        el próximo a salir) hasta la entrada (índice N-1, el recién encolado).
-        Se recorre con ``como_lista()`` sin modificarla ni vaciarla.
-        """
+        #si en este paso salio agua por el extremo final, el frente ya llego al 100 por ciento
         if vol_salido > 0.0:
-            # En este paso el agua alcanzó (o terminó de salir hacia) el destino.
             return 1.0
 
         volumenes = cola.como_lista()
@@ -190,12 +182,13 @@ class SimuladorRed:
         if n == 0:
             return 0.0
 
+        #busca la posicion mas cercana a la salida que contiene agua
         for indice, volumen in enumerate(volumenes):
             if volumen > 0.0:
-                # idx 0 (frente) => 1.0 ; idx N-1 (recién entrado) => 1/N
                 return min(1.0, max(0.0, (n - indice) / n))
         return 0.0
 
+    #calcula datos visuales del bloque de agua en transito sin alterar la Cola ni la fisica
     def _datos_transito(
         self,
         cola: Cola[float],
@@ -203,21 +196,16 @@ class SimuladorRed:
         capacidad_max_m3s: float,
         intervalo_min: int,
     ) -> tuple[float, float, float, float]:
-        """Datos visuales del bloque de agua que viaja dentro de una tubería.
-
-        No altera la Cola ni la física: solo lee sus valores actuales.
-        Devuelve ``(progreso_frente, progreso_cola, volumen_en_transito, util_transito)``.
-        """
         valores = cola.como_lista()
         n = len(valores)
+        #identifica las posiciones de la Cola que contienen agua por encima de la tolerancia
         indices = [i for i, valor in enumerate(valores) if valor > EPS_TRANSITO]
 
+        #si no hay agua en la Cola, no hay bloque visible dentro de la tuberia
         if not indices:
-            # Sin agua en la Cola no hay bloque visible: el frente y la cola
-            # vuelven a 0.0 (la animación interpola la salida desde el estado
-            # anterior hacia el destino).
             return 0.0, 0.0, 0.0, 0.0
 
+        #obtiene posicion de frente y cola del bloque, volumen total en transito y su utilizacion maxima
         idx_frente = indices[0]
         idx_cola = indices[-1]
         frente = self._progreso_frente(cola, vol_salido)
@@ -236,6 +224,7 @@ class SimuladorRed:
             min(100.0, max(0.0, utilizacion)),
         )
 
+    #calcula la intensidad de lluvia efectiva para un paso teniendo en cuenta si la lluvia ya se corto
     def _intensidad_paso(
         self,
         escenario: EscenarioLluvia,
@@ -243,36 +232,31 @@ class SimuladorRed:
         fin_min: float,
         duracion_lluvia_min: int | None = None,
     ) -> float:
-        """Intensidad representativa del paso [inicio_min, fin_min).
-
-        Si ``duracion_lluvia_min`` no es None, la lluvia se corta en ese minuto:
-        el tramo del intervalo posterior al corte aporta 0 mm/h y el promedio se
-        pondera sobre la duración completa del intervalo.
-        """
         perfil = escenario.intensidades_mm_h
         if not perfil:
             return 0.0
 
+        #si la lluvia se corto antes o justo al inicio de este paso, ya no entra agua nueva
         fin_lluvia = fin_min
         if duracion_lluvia_min is not None:
             fin_lluvia = min(fin_min, float(duracion_lluvia_min))
             if fin_lluvia <= inicio_min:
                 return 0.0
 
-        # Sin corte (o corte posterior al intervalo): comportamiento histórico.
+        #si llueve durante todo el paso, devuelve el valor constante o el promedio del perfil
         if fin_lluvia >= fin_min:
             if escenario.es_constante:
-                # Un escenario constante se mantiene durante toda la simulación.
                 return float(perfil[0])
             return intensidad_media_perfil(perfil, inicio_min, fin_min)
 
-        # Intervalo parcialmente lluvioso: promedio ponderado por el tiempo real.
+        #si el corte de lluvia cae a mitad del intervalo, pondera la intensidad por la fraccion lluviosa
         fraccion_lluviosa = (fin_lluvia - inicio_min) / (fin_min - inicio_min)
         if escenario.es_constante:
             return float(perfil[0]) * fraccion_lluviosa
         promedio_lluvioso = intensidad_media_perfil(perfil, inicio_min, fin_lluvia)
         return promedio_lluvioso * fraccion_lluviosa
 
+    #ejecuta toda la simulacion paso a paso y devuelve el historial completo en una ListaEnlazada
     def ejecutar(
         self,
         escenario: EscenarioLluvia,
@@ -280,11 +264,7 @@ class SimuladorRed:
         intervalo_min: int | None = None,
         duracion_lluvia_min: int | None = None,
     ) -> ListaEnlazada[EstadoInstante]:
-        """Ejecuta la simulación completa para un escenario y retorna el historial.
-
-        ``duracion_lluvia_min`` es opcional: si se indica, la lluvia cesa en ese
-        minuto y la red sigue drenando pozos y colas hasta el final.
-        """
+        #usa los parametros indicados o toma los del escenario por defecto y valida que sean positivos
         duracion = duracion_min if duracion_min is not None else escenario.duracion_min
         intervalo = intervalo_min if intervalo_min is not None else escenario.intervalo_min
         if duracion <= 0 or intervalo <= 0:
@@ -292,35 +272,35 @@ class SimuladorRed:
         if duracion_lluvia_min is not None and duracion_lluvia_min < 0:
             raise ValueError("La duración de la lluvia no puede ser negativa.")
 
+        #calcula cuantos pasos cubren la duracion total incluyendo un posible ultimo paso parcial
         num_pasos = max(1, math.ceil(duracion / intervalo))
 
-        # Reinicio limpio para garantizar consistencia/repetibilidad entre ejecuciones
+        #reinicia el historial y las colas para garantizar exactamente los mismos resultados al repetir
         self.historial = ListaEnlazada()
         colas_transito, vol_en_tuberia = self._inicializar_colas_transito(intervalo)
 
+        #crea las tablas hash para los recipientes 1 y 2 en cada nodo iniciando en 0
         nodos_ids = self.grafo.obtener_todos_los_nodos()
-        # Recipiente 1: pozo (alcantarilla fuente o cámara de inspección).
         almacenado_pozos: TablaHash[str, float] = TablaHash()
-        # Recipiente 2: agua empozada en la calle que puede retornar a la red.
         empozado_calle: TablaHash[str, float] = TablaHash()
         for nid in nodos_ids:
             almacenado_pozos.insertar(nid, 0.0)
             empozado_calle.insertar(nid, 0.0)
 
+        #acumuladores globales para comprobar conservacion de masa
         vol_ingresado_acum = 0.0
         vol_descargado_acum = 0.0
         vol_rebosado_acum = 0.0
 
+        #ciclo principal que avanza la red paso a paso
         for paso in range(num_pasos):
             tiempo_min = paso * intervalo
-            # El último paso puede ser parcial (p. ej. 50 min con intervalo 15).
+            #ajusta la duracion real de este paso por si el ultimo bloque es parcial
             dt_min = min(intervalo, duracion - tiempo_min)
             if dt_min <= 0:
                 break
             dt_seg = dt_min * 60.0
-            # Fraccion del intervalo nominal que dura este paso (1.0 normal; <1.0 en el ultimo paso parcial).
-            # Cada posicion de la Cola de transito guarda el volumen de un intervalo COMPLETO, asi que en un
-            # paso parcial solo puede salir esa misma fraccion; el resto sigue dentro de la tuberia.
+            #fraccion del intervalo nominal que dura este paso para evitar picos falsos en pasos parciales
             fraccion_paso = dt_min / intervalo
             intensidad = self._intensidad_paso(
                 escenario,
@@ -329,7 +309,7 @@ class SimuladorRed:
                 duracion_lluvia_min=duracion_lluvia_min,
             )
 
-            # Fase 1: Extraer el volumen que llega al final de cada tubería en este paso
+            #fase 1: saca el agua que ya termino de recorrer cada tuberia y la suma en su nodo destino
             llegadas_por_nodo: TablaHash[str, float] = TablaHash()
             salidas_paso: TablaHash[str, float] = TablaHash()
             for nid in nodos_ids:
@@ -340,39 +320,41 @@ class SimuladorRed:
                 cola_t = colas_transito.obtener(tuberia.id)
                 assert cola_t is not None
                 vol_frente = cola_t.desencolar()
-                # En el paso parcial solo sale la fraccion proporcional al tiempo transcurrido;
-                # el resto se queda contabilizado como volumen en transito (no se pierde masa).
+                #en un paso parcial solo sale la fraccion proporcional y el resto sigue contado en transito
                 vol_saliente = vol_frente * fraccion_paso
                 salidas_paso.insertar(tuberia.id, vol_saliente)
 
+                #actualiza el volumen que sigue viajando dentro de la tuberia
                 vol_actual_t = vol_en_tuberia.obtener(tuberia.id) or 0.0
                 vol_en_tuberia.insertar(tuberia.id, vol_actual_t - vol_saliente)
 
+                #acumula las llegadas en el nodo destino resolviendo convergencias de varias tuberias
                 acum_dest = llegadas_por_nodo.obtener(tuberia.destino) or 0.0
                 llegadas_por_nodo.insertar(tuberia.destino, acum_dest + vol_saliente)
 
-            # Fase 2: Balance en cada nodo y despacho (modelo de 3 recipientes)
+            #fase 2: calcula balance en cada nodo, despacha a salidas y aplica el modelo de 3 recipientes
             estados_tuberias: dict[str, EstadoTuberia] = {}
             vol_descarga_paso = 0.0
 
             for nid in nodos_ids:
                 nodo: NodoRed = self.grafo.obtener_nodo(nid)
                 vol_lluvia = 0.0
+                #si el nodo es una alcantarilla fuente, inyecta la escorrentia calculada con el metodo racional
                 if nodo.tipo == TipoNodo.SOURCE and nodo.area_drenaje_ha > 0.0 and nodo.coef_escorrentia > 0.0:
                     q_lluvia = calcular_caudal_racional(nodo.coef_escorrentia, intensidad, nodo.area_drenaje_ha)
                     vol_lluvia = q_lluvia * dt_seg
                     vol_ingresado_acum += vol_lluvia
 
+                #consulta lo guardado en pozo y calle mas la demanda instantanea nueva que entra en este paso
                 vol_previo_pozo = almacenado_pozos.obtener(nid) or 0.0
                 vol_previo_calle = empozado_calle.obtener(nid) or 0.0
                 vol_llegado = llegadas_por_nodo.obtener(nid) or 0.0
-                # Demanda instantánea: NO incluye el backlog embalsado.
                 vol_entrante = vol_llegado + vol_lluvia
 
                 salientes: list[Tuberia] = self.grafo.obtener_aristas_salientes(nid)
 
+                #si es el sumidero PTAR, descarga todo el volumen que llego y limpia el nodo
                 if nodo.tipo == TipoNodo.SINK:
-                    # La PTAR recibe todo lo que llega, el pozo y el empozado.
                     total_sink = vol_previo_pozo + vol_previo_calle + vol_entrante
                     vol_descarga_paso += total_sink
                     vol_descargado_acum += total_sink
@@ -383,9 +365,8 @@ class SimuladorRed:
                 cap_pozo = self._capacidad_pozo(nodo)
                 cap_calle = self._capacidad_empozado(nodo)
 
+                #si es un nodo sin tuberias salientes y no es sumidero, aplica los 3 recipientes sin perder masa
                 if not salientes:
-                    # Nodo sin salida que no es sumidero: llena pozo, luego
-                    # empozado retornable y el resto es rebose externo.
                     total_pozo = vol_previo_pozo + vol_entrante
                     pozo_nuevo = min(total_pozo, cap_pozo)
                     sobrante_pozo = total_pozo - pozo_nuevo
@@ -405,6 +386,7 @@ class SimuladorRed:
                     empozado_calle.insertar(nid, calle_nueva)
                     continue
 
+                #reparte el volumen entrante en las tuberias salientes y calcula cuanto cabe y cuanto sobra de capacidad
                 demandas = self._distribuir_volumen(vol_entrante, salientes)
                 capacidades_vol = [t.capacidad_max_m3s * dt_seg for t in salientes]
                 transportado_demanda = [
@@ -415,7 +397,7 @@ class SimuladorRed:
                     for cap_vol, transportado in zip(capacidades_vol, transportado_demanda)
                 ]
 
-                # 1) Drenar primero el pozo con la capacidad remanente.
+                #primero aprovecha la capacidad libre de las salidas para vaciar el pozo
                 suma_remanente = sum(capacidad_remanente)
                 drenado_pozo_total = min(vol_previo_pozo, suma_remanente)
                 if suma_remanente > 0.0 and drenado_pozo_total > 0.0:
@@ -427,7 +409,7 @@ class SimuladorRed:
                     drenado_pozo = [0.0 for _ in salientes]
                     drenado_pozo_total = 0.0
 
-                # 2) Si aún sobra capacidad, retornar agua desde el empozado.
+                #si todavia queda capacidad libre tras vaciar el pozo, retorna agua desde el empozado de calle
                 remanente_calle = [
                     max(0.0, remanente - drenado)
                     for remanente, drenado in zip(capacidad_remanente, drenado_pozo)
@@ -443,6 +425,7 @@ class SimuladorRed:
                     drenado_calle = [0.0 for _ in salientes]
                     drenado_calle_total = 0.0
 
+                #despacha el agua hacia cada tuberia saliente y guarda su EstadoTuberia para este paso
                 deficit_total = 0.0
                 for tuberia, vol_dem, cap_vol, transportado, dren_pozo, dren_calle in zip(
                     salientes,
@@ -455,8 +438,7 @@ class SimuladorRed:
                     vol_entra = transportado + dren_pozo + dren_calle
                     q_transportado = min(vol_entra / dt_seg, tuberia.capacidad_max_m3s)
                     q_entrante = vol_dem / dt_seg
-                    # El caudal demandado nunca es menor que el transportado:
-                    # al vaciar el pozo sin lluvia, Q_dem = Q_trans (no 0.0).
+                    #el caudal demandado nunca es menor que el transportado al vaciar pozos sin lluvia
                     q_demanda = max(q_entrante, q_transportado)
                     utilizacion = min(
                         100.0,
@@ -465,6 +447,7 @@ class SimuladorRed:
                     exceso = max(0.0, q_demanda - tuberia.capacidad_max_m3s)
                     deficit_total += max(0.0, vol_dem - transportado)
 
+                    #encola el volumen que entro a la tuberia para simular su tiempo de transito
                     cola_t = colas_transito.obtener(tuberia.id)
                     assert cola_t is not None
                     cola_t.encolar(vol_entra)
@@ -472,6 +455,7 @@ class SimuladorRed:
                     vol_actual_t = vol_en_tuberia.obtener(tuberia.id) or 0.0
                     vol_en_tuberia.insertar(tuberia.id, vol_actual_t + vol_entra)
 
+                    #calcula los datos visuales del bloque de agua en movimiento para la interfaz
                     frente, cola_p, vol_transito, util_transito = self._datos_transito(
                         cola_t,
                         salidas_paso.obtener(tuberia.id) or 0.0,
@@ -492,8 +476,7 @@ class SimuladorRed:
                         utilizacion_transito_pct=util_transito,
                     )
 
-                # 3) Exceso: primero al pozo, luego al empozado retornable y
-                #    el resto a rebose externo (no retorna).
+                #reparte el deficit en cascada: primero al pozo, luego al empozado retornable y el resto a rebose externo
                 pozo_tras_drenaje = vol_previo_pozo - drenado_pozo_total
                 espacio_pozo = max(0.0, cap_pozo - pozo_tras_drenaje)
                 ingresa_pozo = min(deficit_total, espacio_pozo)
@@ -507,7 +490,7 @@ class SimuladorRed:
                 calle_nueva = calle_tras_drenaje + ingresa_calle
                 rebose = (sobrante_pozo - intento_calle) + (intento_calle - ingresa_calle)
 
-                # 4) Recarga pasiva del pozo desde el charco cuando se desocupa.
+                #si al pozo le quedo espacio libre y hay charco en la calle, el agua baja al pozo
                 if pozo_nuevo < cap_pozo and calle_nueva > 0.0:
                     transferencia = min(cap_pozo - pozo_nuevo, calle_nueva)
                     pozo_nuevo += transferencia
@@ -517,7 +500,7 @@ class SimuladorRed:
                 almacenado_pozos.insertar(nid, max(0.0, pozo_nuevo))
                 empozado_calle.insertar(nid, max(0.0, calle_nueva))
 
-            # Fase 3: Guardar snapshot inmutable en la ListaEnlazada de historial
+            #fase 3: arma la foto completa del instante actual y la agrega al final de la ListaEnlazada
             vol_transito_total = sum(vol_en_tuberia.valores())
             snapshot_almacenado = {
                 nid: (almacenado_pozos.obtener(nid) or 0.0) for nid in nodos_ids
@@ -548,14 +531,15 @@ class SimuladorRed:
 
         return self.historial
 
+    #permite consultar cualquier instante guardado en la ListaEnlazada del historial
     def obtener_estado(self, paso_indice: int) -> EstadoInstante:
-        """Permite consultar cualquier instante anterior guardado en la ListaEnlazada (RF09)."""
         return self.historial.obtener(paso_indice)
 
+    #recorre todo el historial verificando que el volumen ingresado coincida con la suma de los 5 destinos del sistema
     def verificar_conservacion_masa(self, tolerancia: float = 1e-6) -> tuple[bool, float]:
-        """Verifica Ingresado == EnTránsito + Pozo + Empozado + Rebose + PTAR."""
         error_maximo = 0.0
         for estado in self.historial:
+            #suma el agua en tuberias, pozos, empozado, rebose externo y descarga en PTAR
             total_sistema = (
                 estado.volumen_en_transito_m3
                 + estado.volumen_almacenado_total_m3
@@ -563,6 +547,7 @@ class SimuladorRed:
                 + estado.volumen_rebosado_m3
                 + estado.volumen_descargado_acumulado_m3
             )
+            #calcula la diferencia absoluta y guarda el peor error de toda la corrida
             error = abs(estado.volumen_ingresado_acumulado_m3 - total_sistema)
             if error > error_maximo:
                 error_maximo = error
